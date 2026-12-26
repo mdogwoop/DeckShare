@@ -1,0 +1,17 @@
+[package]
+name = "deckshare-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "ESP32/FX2LP bridge framing, smoltcp user-space network stack, and unified GameShare session runner"
+
+[dependencies]
+anyhow.workspace = true
+deckshare-core = { path = "../deckshare-core" }
+deckshare-media = { path = "../deckshare-media" }
+getrandom.workspace = true
+libc.workspace = true
+serialport.workspace = true
+smoltcp.workspace = true
+tracing.workspace = true

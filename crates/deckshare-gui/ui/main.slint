@@ -1,0 +1,2019 @@
+import { Theme } from "theme.slint";
+import {
+    DeckLetterGlyph,
+    DeckMenuGlyph,
+    DeckViewGlyph,
+    DeckBumperPill,
+    DeckMiniIcon,
+    SteamFlatButton,
+    SteamToggle,
+    SteamSettingsCard,
+    SteamDropdownBox,
+    SteamCardButton,
+    SettingsCategoryIcon,
+    Switch2Graphic,
+    SteamDeckGraphic,
+    SteamBatteryIcon,
+    AvatarCircle,
+    LoadingSpinner,
+} from "components.slint";
+
+export struct AvatarChoiceItem {
+    label: string,
+    sublabel: string,
+    preview: image,
+}
+
+export struct DropdownOptionItem {
+    label: string,
+    sublabel: string,
+    selected: bool,
+    has-swatch: bool,
+    swatch-left: color,
+    swatch-right: color,
+}
+
+// Pages:
+// 0 = Home
+// 1 = Scanning
+// 2 = Lobby Preview (2P/4P)
+// 3 = Lobby Waiting (joined)
+// 4 = Settings (authentic SteamOS Gaming Mode two-column card layout)
+// 5 = In-Stream Quick Menu (non-Decky fallback / background session controller)
+// 6 = Scan Timeout / Not Found ("未能找到游戏分享")
+export component DeckShareWindow inherits Window {
+    title: "DeckShare";
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    background: Theme.bg-canvas;
+
+    // Theme & navigation state
+    in-out property <bool> dark-mode <=> Theme.dark-mode;
+    in-out property <int> page: 0;
+    in-out property <bool> show-howto-modal: false;
+    in-out property <int> home-focus: 0; // 0=接收, 1=设置, 2=玩法
+    in-out property <int> settings-pane: 0; // 0=左侧分类栏, 1=右侧设置卡片
+    in-out property <int> settings-tab: 0; // 0=无线网络, 1=手柄, 2=个人资料, 3=外观与诊断
+    in-out property <int> settings-row: 0;
+    in-out property <int> active-slot-idx: 0; // 0..7=P1..P8, 8=掌机
+    in-out property <bool> show-stream-qam: false; // Integrated overlay drawer over live video
+    in-out property <int> qam-focus: 0;
+    in-out property <int> timeout-focus: 0; // 0=重新搜索, 1=返回
+    in-out property <string> timeout-title: "未能找到游戏分享";
+    in-out property <string> timeout-detail: "请确认附近的 Nintendo Switch 2 已开启游戏分享，并停留在等待接收画面。";
+
+    // Embedded live video state (rendered inside this single window via FFmpeg pipe!)
+    in-out property <image> live-video-frame;
+    in-out property <bool> has-live-video: false;
+
+    // Player & system display state (clean Chinese, zero raw tech jargon)
+    in-out property <string> clock-text: "19:20";
+    in-out property <string> battery-text: "96%";
+    in-out property <int> battery-percent: 96;
+    in-out property <bool> battery-charging: false;
+    in-out property <string> player-name: "SteamDeck";
+    in-out property <string> steam-persona-name: "";
+    in-out property <bool> has-steam-avatar: false;
+    in-out property <bool> custom-avatar-enabled: false;
+    in-out property <image> self-avatar;
+    in-out property <image> host-avatar;
+    in-out property <image> room-cover;
+    in-out property <bool> has-room-cover: false;
+    in-out property <image> p3-avatar;
+    in-out property <image> p4-avatar;
+    in-out property <string> p3-name: "";
+    in-out property <string> p4-name: "";
+    in-out property <bool> p3-present: false;
+    in-out property <bool> p4-present: false;
+
+    // Profile editor modals
+    in-out property <bool> show-name-modal: false;
+    in-out property <string> draft-player-name: "";
+    in-out property <string> name-modal-error: "";
+    in-out property <int> name-modal-focus: 3; // 0=呼出键盘, 1=使用 Steam 昵称, 2=取消, 3=保存昵称
+    in-out property <bool> show-avatar-modal: false;
+    in-out property <[AvatarChoiceItem]> avatar-choices: [];
+    in-out property <int> avatar-picker-focus: 0; // 0..7=grid, 8=文件管理器, 9=恢复默认, 10=关闭
+
+    in-out property <string> p1-model-label: "双 Joy-Con";
+    in-out property <string> selected-adapter-label: "内置无线网卡（空闲）";
+    in-out property <string> adapter-status-label: "可用";
+    in-out property <bool> adapter-ready: true;
+    in-out property <bool> ethernet-guard: true;
+    in-out property <bool> auto-restore-wifi: true;
+    in-out property <string> helper-status-label: "已授权";
+    in-out property <string> keys-status-label: "已就绪";
+    in-out property <bool> keys-ready: true;
+
+    // Controller slot state
+    in-out property <string> slot-model-label: "双 Joy-Con";
+    in-out property <string> slot-device-label: "Steam Deck 内置手柄";
+    in-out property <bool> nintendo-abxy: true;
+    in-out property <string> slot-color-label: "霓虹蓝 / 霓虹红";
+    in-out property <color> joy-left-color: #0ab9e6;
+    in-out property <color> joy-right-color: #ff3c28;
+    in-out property <string> deadzone-label: "15%";
+
+    // SteamOS dropdown menu overlay state
+    in-out property <bool> show-dropdown-modal: false;
+    in-out property <string> dropdown-title: "";
+    in-out property <[DropdownOptionItem]> dropdown-options: [];
+    in-out property <int> dropdown-focus: 0;
+
+    // Decky detection
+    in-out property <bool> decky-installed: false;
+    in-out property <bool> decky-plugin-installed: false;
+
+    // Room / Lobby / Live Session state
+    in-out property <string> room-title: "双影奇境";
+    in-out property <string> room-host: "Switch 2 房主";
+    in-out property <int> room-players: 1;
+    in-out property <int> room-capacity: 2;
+    in-out property <string> lobby-status-text: "正在等待房主开始……";
+    in-out property <bool> audio-muted: false;
+    in-out property <bool> fps-overlay: true;
+    in-out property <string> live-fps-text: "60 FPS";
+
+    // Callbacks wired to Rust backend
+    callback start-receive();
+    callback cancel-scan();
+    callback accept-room();
+    callback rescan-room();
+    callback leave-room();
+    callback open-adapter-dropdown();
+    callback rescan-adapters();
+    callback toggle-ethernet-guard();
+    callback select-slot(int);
+    callback open-slot-model-dropdown();
+    callback cycle-slot-model();
+    callback toggle-nintendo-abxy();
+    callback open-slot-color-dropdown();
+    callback open-deadzone-dropdown();
+    callback select-dropdown-option(int);
+    callback open-config-dir();
+    callback open-name-modal();
+    callback save-player-name(string);
+    callback trigger-virtual-keyboard();
+    callback apply-steam-persona-name();
+    callback open-avatar-modal();
+    callback select-avatar-candidate(int);
+    callback sync-steam-avatar();
+    callback pick-avatar-file();
+    callback reset-default-avatar();
+    callback toggle-theme();
+    callback install-decky-plugin();
+    callback toggle-audio-mute();
+    callback toggle-fps-overlay();
+    callback resume-stream();
+    callback navigate-up();
+    callback navigate-down();
+    callback navigate-left();
+    callback navigate-right();
+    callback confirm-action();
+    callback back-action();
+    callback x-action();
+    callback y-action();
+    callback menu-action();
+    callback l1-action();
+    callback r1-action();
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(event) => {
+            if (show-name-modal) {
+                if (event.text == Key.Escape) {
+                    show-name-modal = false;
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.save-player-name(draft-player-name);
+                    return accept;
+                }
+                return reject;
+            }
+            if (event.text == Key.UpArrow) { root.navigate-up(); return accept; }
+            if (event.text == Key.DownArrow) { root.navigate-down(); return accept; }
+            if (event.text == Key.LeftArrow) { root.navigate-left(); return accept; }
+            if (event.text == Key.RightArrow) { root.navigate-right(); return accept; }
+            if (event.text == Key.Return || event.text == " ") { root.confirm-action(); return accept; }
+            if (event.text == Key.Escape || event.text == Key.Backspace) { root.back-action(); return accept; }
+            if (event.text == "x" || event.text == "X") { root.x-action(); return accept; }
+            if (event.text == "y" || event.text == "Y") { root.y-action(); return accept; }
+            if (event.text == "m" || event.text == "M") { root.menu-action(); return accept; }
+            if (event.text == "q" || event.text == "Q") { root.l1-action(); return accept; }
+            if (event.text == "e" || event.text == "E") { root.r1-action(); return accept; }
+            return reject;
+        }
+    }
+
+    // =========================================================================
+    // TOP BAR (Pages 0, 1, 2, 3 — every item strictly vertically centered!)
+    // =========================================================================
+    if page != 4 && page != 5: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 56px;
+        background: Theme.bg-header;
+
+        HorizontalLayout {
+            padding-left: 32px;
+            padding-right: 32px;
+            alignment: space-between;
+            width: 100%;
+            height: 55px;
+
+            Text {
+                text: page == 0 ? "DeckShare · 游戏分享" : "游戏分享";
+                color: Theme.text-primary;
+                font-size: 19px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: center;
+
+                // Authentic SteamOS dynamic battery indicator
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        SteamBatteryIcon {
+                            percent: battery-percent;
+                            charging: battery-charging;
+                        }
+                        Text {
+                            text: battery-text;
+                            color: Theme.text-body;
+                            font-size: 14px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Text {
+                    text: clock-text;
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    AvatarCircle {
+                        diameter: 30px;
+                        avatar-image: self-avatar;
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0px;
+            y: 55px;
+            width: 100%;
+            height: 1px;
+            background: Theme.divider;
+        }
+    }
+
+    // =========================================================================
+    // PAGE 0: HOME (Clean structured VerticalLayout — ZERO overlapping text!)
+    // =========================================================================
+    if page == 0: Rectangle {
+        x: 0px;
+        y: 56px;
+        width: 100%;
+        height: parent.height - 108px;
+        background: Theme.bg-canvas;
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            alignment: center;
+            spacing: 48px;
+            padding-left: 80px;
+            padding-right: 80px;
+
+            // Clean centered subtitle (explicit height = zero overlap!)
+            HorizontalLayout {
+                height: 34px;
+                alignment: center;
+                spacing: 6px;
+
+                Text { text: "从"; color: Theme.text-secondary; font-size: 22px; vertical-alignment: center; }
+                Text { text: "Nintendo Switch 2"; color: Theme.dark-mode ? Theme.text-primary : Theme.accent-blue; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                Text { text: "接收游戏分享并一起游玩"; color: Theme.text-body; font-size: 22px; font-weight: 500; vertical-alignment: center; }
+            }
+
+            // Main two-column hero row
+            HorizontalLayout {
+                alignment: center;
+                spacing: 96px;
+
+                // Left device diagram card
+                Rectangle {
+                    width: 376px;
+                    height: 360px;
+                    border-radius: 6px;
+                    background: Theme.dark-mode ? Theme.bg-card : transparent;
+                    border-width: Theme.dark-mode ? 1px : 0px;
+                    border-color: Theme.divider;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 16px;
+                        padding: 24px;
+                        width: 100%;
+                        height: 100%;
+
+                        HorizontalLayout { alignment: center; Switch2Graphic {} }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 5px;
+                            HorizontalLayout { alignment: center; Rectangle { width: 48px; height: 3px; border-radius: 1.5px; background: Theme.text-secondary; } }
+                            HorizontalLayout { alignment: center; Rectangle { width: 34px; height: 3px; border-radius: 1.5px; background: Theme.text-body; } }
+                            HorizontalLayout { alignment: center; Rectangle { width: 18px; height: 3px; border-radius: 1.5px; background: Theme.accent-wave; } }
+                        }
+
+                        HorizontalLayout { alignment: center; SteamDeckGraphic {} }
+
+                        Text {
+                            text: "此设备 · Steam Deck";
+                            color: Theme.text-secondary;
+                            font-size: 15px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Right action button stack (vertically centered against left card)
+                VerticalLayout {
+                    alignment: center;
+                    width: 400px;
+                    spacing: 14px;
+
+                    SteamFlatButton {
+                        label: "接收";
+                        focused: home-focus == 0;
+                        clicked => { home-focus = 0; root.start-receive(); }
+                    }
+                    SteamFlatButton {
+                        label: "设置";
+                        focused: home-focus == 1;
+                        clicked => { home-focus = 1; page = 4; settings-pane = 0; settings-row = 0; }
+                    }
+                    SteamFlatButton {
+                        label: "游戏分享的玩法";
+                        focused: home-focus == 2;
+                        show-menu-icon: true;
+                        clicked => { home-focus = 2; show-howto-modal = true; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 1: SCANNING (100% clean)
+    // =========================================================================
+    if page == 1: Rectangle {
+        x: 0px;
+        y: 56px;
+        width: 100%;
+        height: parent.height - 108px;
+        background: Theme.bg-canvas;
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            alignment: center;
+            spacing: 24px;
+
+            Text {
+                text: "正在搜索游戏分享……";
+                color: Theme.text-primary;
+                font-size: 24px;
+                font-weight: 500;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                LoadingSpinner {
+                    spinner-size: 46px;
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 6: SCAN TIMEOUT / NOT FOUND (Official Switch GameShare style)
+    // =========================================================================
+    if page == 6: Rectangle {
+        x: 0px;
+        y: 56px;
+        width: 100%;
+        height: parent.height - 108px;
+        background: Theme.bg-canvas;
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            alignment: center;
+            spacing: 24px;
+
+            // Subtle exclamation icon badge
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 60px;
+                    height: 60px;
+                    border-radius: 30px;
+                    background: Theme.bg-card;
+                    border-width: 2px;
+                    border-color: Theme.border-subtle;
+                    Text {
+                        text: "!";
+                        color: Theme.text-primary;
+                        font-size: 30px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+
+                Text {
+                    text: timeout-title;
+                    color: Theme.text-primary;
+                    font-size: 26px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Text {
+                        width: 620px;
+                        text: timeout-detail;
+                        color: Theme.text-secondary;
+                        font-size: 16px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: 380px;
+                    spacing: 12px;
+                    padding-top: 8px;
+
+                    SteamFlatButton {
+                        label: "重新搜索";
+                        focused: timeout-focus == 0;
+                        clicked => { timeout-focus = 0; root.start-receive(); }
+                    }
+                    SteamFlatButton {
+                        label: "返回";
+                        focused: timeout-focus == 1;
+                        clicked => { timeout-focus = 1; page = 0; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 2 & 3: LOBBY PREVIEW / LOBBY WAITING (2P & 4P Ring)
+    // =========================================================================
+    if page == 2 || page == 3: Rectangle {
+        x: 0px;
+        y: 56px;
+        width: 100%;
+        height: parent.height - 108px;
+        background: Theme.bg-canvas;
+
+        Rectangle {
+            x: (parent.width - 500px) / 2;
+            y: 44px;
+            width: 500px;
+            height: 500px;
+            border-radius: 250px;
+            background: Theme.bg-ring-halo;
+            border-width: Theme.dark-mode ? 1px : 0px;
+            border-color: Theme.divider;
+
+            Rectangle {
+                x: 32px;
+                y: 32px;
+                width: 436px;
+                height: 436px;
+                border-radius: 218px;
+                background: Theme.bg-ring-inner;
+            }
+
+            Rectangle {
+                x: (parent.width - 148px) / 2;
+                y: 16px;
+                width: 148px;
+                height: 30px;
+                border-radius: 4px;
+                background: Theme.bg-control;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                Text {
+                    text: room-host;
+                    color: Theme.text-primary;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+
+            AvatarCircle {
+                x: (parent.width - 56px) / 2;
+                y: 60px;
+                diameter: 56px;
+                avatar-image: host-avatar;
+            }
+
+            Rectangle {
+                x: (parent.width - 196px) / 2;
+                y: (parent.height - 196px) / 2;
+                width: 196px;
+                height: 196px;
+                border-radius: 8px;
+                background: has-room-cover ? transparent : @linear-gradient(135deg, #4f46e5 0%, #ec4899 100%);
+
+                if has-room-cover: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: room-cover;
+                    image-fit: contain;
+                }
+
+                if !has-room-cover: Rectangle {
+                    x: 14px; y: 64px; width: 168px; height: 68px; border-radius: 6px;
+                    background: #0e141b99;
+                    Text {
+                        text: room-title;
+                        color: #ffffff;
+                        font-size: 18px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        width: 100%;
+                        height: 100%;
+                    }
+                }
+            }
+
+            if room-capacity > 2 && p3-present: AvatarCircle {
+                x: 64px;
+                y: (parent.height - 54px) / 2;
+                diameter: 54px;
+                avatar-image: p3-avatar;
+            }
+            if room-capacity > 2 && p3-present && p3-name != "": Rectangle {
+                x: 42px;
+                y: (parent.height + 54px) / 2 + 6px;
+                width: 98px;
+                height: 22px;
+                border-radius: 3px;
+                background: Theme.bg-control;
+                Text {
+                    text: p3-name;
+                    color: Theme.text-body;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+            if room-capacity > 2 && !p3-present: Rectangle {
+                x: 64px;
+                y: (parent.height - 54px) / 2;
+                width: 54px;
+                height: 54px;
+                border-radius: 27px;
+                background: Theme.bg-slot-empty;
+            }
+
+            if room-capacity > 2 && p4-present: AvatarCircle {
+                x: parent.width - 118px;
+                y: (parent.height - 54px) / 2;
+                diameter: 54px;
+                avatar-image: p4-avatar;
+            }
+            if room-capacity > 2 && p4-present && p4-name != "": Rectangle {
+                x: parent.width - 140px;
+                y: (parent.height + 54px) / 2 + 6px;
+                width: 98px;
+                height: 22px;
+                border-radius: 3px;
+                background: Theme.bg-control;
+                Text {
+                    text: p4-name;
+                    color: Theme.text-body;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+            if room-capacity > 2 && !p4-present: Rectangle {
+                x: parent.width - 118px;
+                y: (parent.height - 54px) / 2;
+                width: 54px;
+                height: 54px;
+                border-radius: 27px;
+                background: Theme.bg-slot-empty;
+            }
+
+            if page == 2: Rectangle {
+                x: (parent.width - 132px) / 2;
+                y: 374px;
+                width: 132px;
+                height: 42px;
+                border-radius: 4px;
+                background: Theme.dark-mode ? Theme.focus-bg : Theme.accent-blue;
+
+                TouchArea { clicked => { root.accept-room(); } }
+
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        DeckLetterGlyph {
+                            key-label: "A";
+                            text: "接收";
+                            inverted: Theme.dark-mode;
+                        }
+                    }
+                }
+            }
+
+            if page == 3: AvatarCircle {
+                x: (parent.width - 58px) / 2;
+                y: 366px;
+                diameter: 58px;
+                avatar-image: self-avatar;
+            }
+            if page == 3: Rectangle {
+                x: (parent.width - 136px) / 2;
+                y: 432px;
+                width: 136px;
+                height: 24px;
+                border-radius: 4px;
+                background: Theme.bg-control;
+                Text {
+                    text: player-name;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    width: 100%;
+                    height: 100%;
+                }
+            }
+        }
+
+        if page == 2: AvatarCircle {
+            x: (parent.width - 58px) / 2;
+            y: 562px;
+            diameter: 58px;
+            avatar-image: self-avatar;
+        }
+
+        if page == 3: HorizontalLayout {
+            x: 0px;
+            y: 572px;
+            width: 100%;
+            height: 30px;
+            alignment: center;
+            spacing: 12px;
+
+            VerticalLayout {
+                alignment: center;
+                LoadingSpinner { spinner-size: 24px; }
+            }
+            Text {
+                text: lobby-status-text;
+                color: Theme.text-body;
+                font-size: 18px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 4: AUTHENTIC STEAMOS GAMING MODE SETTINGS
+    // Pixel-matched to real SteamOS 20261225191801_1.jpg:
+    //   Sidebar: 360px (#2b2b32) | Content: 920px (#1a1a21) | Footer: 60px (#121317)
+    // Two-level D-pad / stick hierarchy: Left Sidebar (pane 0) <-> Right Cards (pane 1)
+    // =========================================================================
+    if page == 4: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: parent.height - 60px;
+        background: Theme.bg-panel;
+
+        // Left SteamOS Sidebar (360px, #2b2b32)
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 360px;
+            height: 100%;
+            background: Theme.bg-sidebar;
+
+            VerticalLayout {
+                alignment: start;
+                padding-top: 56px;
+                spacing: 4px;
+                width: 100%;
+                height: 100%;
+
+                for cat[idx] in [
+                    { name: "无线网络", kind: "wifi" },
+                    { name: "手柄", kind: "gamepad" },
+                    { name: "个人资料", kind: "profile" },
+                    { name: "外观与诊断", kind: "system" },
+                ]: Rectangle {
+                    height: 58px;
+                    background: (settings-pane == 0 && settings-tab == idx)
+                        ? Theme.focus-bg
+                        : (settings-tab == idx
+                            ? (Theme.dark-mode ? @linear-gradient(90deg, #1a9fff4d 0%, #1a9fff00 100%) : #ffffff)
+                            : transparent);
+
+                    TouchArea {
+                        clicked => {
+                            settings-tab = idx;
+                            settings-pane = 0;
+                            settings-row = 0;
+                        }
+                    }
+
+                    // Active blue left bar (visible when right pane has focus, matching real SteamOS!)
+                    if settings-tab == idx && settings-pane == 1: Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 4px;
+                        height: 100%;
+                        background: Theme.accent-blue;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 34px;
+                        padding-right: 24px;
+                        spacing: 18px;
+                        alignment: start;
+                        width: 100%;
+                        height: 100%;
+
+                        // Open-source Google Material Icons (Apache-2.0) matched to SteamOS sidebar style
+                        VerticalLayout {
+                            alignment: center;
+                            SettingsCategoryIcon {
+                                kind: cat.kind;
+                                icon-size: 24px;
+                                icon-color: (settings-pane == 0 && settings-tab == idx)
+                                    ? Theme.text-inverse
+                                    : (settings-tab == idx ? Theme.text-primary : Theme.text-secondary);
+                            }
+                        }
+
+                        Text {
+                            text: cat.name;
+                            color: (settings-pane == 0 && settings-tab == idx)
+                                ? Theme.text-inverse
+                                : (settings-tab == idx ? Theme.text-primary : Theme.text-body);
+                            font-size: 20px;
+                            font-weight: settings-tab == idx ? 700 : 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right content pane (920px wide, 36px horizontal padding => 848px card width!)
+        VerticalLayout {
+            x: 360px;
+            y: 0px;
+            width: parent.width - 360px;
+            height: 100%;
+            alignment: start;
+            padding-top: 14px;
+            padding-left: 36px;
+            padding-right: 36px;
+            spacing: 10px;
+
+            // Floating SteamOS top-right status bar (clean: battery + clock + user avatar, ZERO L1/R1 clutter!)
+            HorizontalLayout {
+                height: 44px;
+                alignment: end;
+                spacing: 16px;
+
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 7px;
+                        SteamBatteryIcon {
+                            percent: battery-percent;
+                            charging: battery-charging;
+                        }
+                        Text { text: battery-text; color: Theme.text-body; font-size: 15px; font-weight: 500; vertical-alignment: center; }
+                    }
+                }
+
+                Text { text: clock-text; color: Theme.text-primary; font-size: 19px; font-weight: 600; vertical-alignment: center; }
+                VerticalLayout { alignment: center; AvatarCircle { diameter: 36px; avatar-image: self-avatar; } }
+            }
+
+            // Big SteamOS category heading (28px bold, matching real "系统")
+            Text {
+                text: settings-tab == 0 ? "无线网络" : settings-tab == 1 ? "手柄" : settings-tab == 2 ? "个人资料" : "外观与诊断";
+                color: Theme.text-primary;
+                font-size: 28px;
+                font-weight: 700;
+            }
+
+            // TAB 0: 无线网络
+            if settings-tab == 0: VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+
+                SteamSettingsCard {
+                    title: "无线网卡";
+                    subtitle: "用于与 Nintendo Switch 2 建立本地连接";
+                    focused: settings-pane == 1 && settings-row == 0;
+                    activated => { settings-pane = 1; settings-row = 0; root.open-adapter-dropdown(); }
+
+                    SteamDropdownBox {
+                        value: selected-adapter-label;
+                        row-focused: settings-pane == 1 && settings-row == 0;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "网卡兼容性";
+                    subtitle: "当前选中无线网卡的检测结果";
+                    focused: settings-pane == 1 && settings-row == 1;
+                    activated => { settings-pane = 1; settings-row = 1; root.rescan-adapters(); }
+
+                    Text {
+                        text: adapter-status-label;
+                        color: adapter-ready ? Theme.status-ok : Theme.status-warn;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text { text: "连接保护与授权"; color: Theme.text-primary; font-size: 17px; font-weight: 600; }
+
+                SteamSettingsCard {
+                    title: "仅在插网线时允许连接";
+                    subtitle: "关闭后可在外出无网线时使用内置 Wi-Fi 直连 Switch 2";
+                    focused: settings-pane == 1 && settings-row == 2;
+                    activated => { settings-pane = 1; settings-row = 2; root.toggle-ethernet-guard(); }
+
+                    SteamToggle {
+                        checked: ethernet-guard;
+                        row-focused: settings-pane == 1 && settings-row == 2;
+                        toggled => { root.toggle-ethernet-guard(); }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "退出后自动恢复 Wi-Fi";
+                    subtitle: "结束游戏分享时自动切回 SteamOS 原有网络";
+                    focused: settings-pane == 1 && settings-row == 3;
+                    activated => { settings-pane = 1; settings-row = 3; }
+
+                    SteamToggle {
+                        checked: auto-restore-wifi;
+                        row-focused: settings-pane == 1 && settings-row == 3;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "无线权限状态";
+                    subtitle: "完成一次免密授权后，启动游戏分享无需再次输入密码";
+                    focused: settings-pane == 1 && settings-row == 4;
+                    activated => { settings-pane = 1; settings-row = 4; }
+
+                    Text {
+                        text: helper-status-label;
+                        color: helper-status-label == "已授权" ? Theme.status-ok : (settings-pane == 1 && settings-row == 4 ? Theme.text-inverse-sub : Theme.text-secondary);
+                        font-size: 16px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // TAB 1: 手柄 (P1..P8 + 掌机 horizontal slot tabs + SteamOS cards)
+            if settings-tab == 1: VerticalLayout {
+                alignment: start;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    height: 38px;
+                    spacing: 8px;
+                    alignment: start;
+
+                    for slot-name[sidx] in ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "掌机"]: Rectangle {
+                        width: sidx == 8 ? 72px : 56px;
+                        height: 36px;
+                        border-radius: 3px;
+                        background: active-slot-idx == sidx ? Theme.focus-bg : Theme.bg-card;
+                        TouchArea { clicked => { settings-pane = 1; root.select-slot(sidx); } }
+                        Text {
+                            text: slot-name;
+                            color: active-slot-idx == sidx ? Theme.text-inverse : Theme.text-secondary;
+                            font-size: 15px;
+                            font-weight: active-slot-idx == sidx ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: 100%;
+                            height: 100%;
+                        }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "虚拟手柄类型";
+                    subtitle: "向 Switch 2 报告的手柄形态（左右键可切换上方玩家槽位）";
+                    focused: settings-pane == 1 && settings-row == 0;
+                    activated => { settings-pane = 1; settings-row = 0; root.open-slot-model-dropdown(); }
+
+                    SteamDropdownBox {
+                        value: slot-model-label;
+                        row-focused: settings-pane == 1 && settings-row == 0;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "输入设备";
+                    subtitle: "当前分配给该槽位的物理手柄";
+                    focused: settings-pane == 1 && settings-row == 1;
+                    activated => { settings-pane = 1; settings-row = 1; }
+
+                    Text { text: slot-device-label; color: (settings-pane == 1 && settings-row == 1) ? Theme.text-inverse : Theme.text-body; font-size: 16px; vertical-alignment: center; }
+                }
+
+                SteamSettingsCard {
+                    title: "使用任天堂键位布局";
+                    subtitle: "按任天堂手柄物理位置互换 A/B 与 X/Y";
+                    focused: settings-pane == 1 && settings-row == 2;
+                    activated => { settings-pane = 1; settings-row = 2; root.toggle-nintendo-abxy(); }
+
+                    SteamToggle {
+                        checked: nintendo-abxy;
+                        row-focused: settings-pane == 1 && settings-row == 2;
+                        toggled => { root.toggle-nintendo-abxy(); }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "系统键与背键";
+                    subtitle: "Steam Deck 实体按键对应关系";
+                    focused: settings-pane == 1 && settings-row == 3;
+                    activated => { settings-pane = 1; settings-row = 3; }
+
+                    DeckMenuGlyph { cap-size: 20px; inverted: settings-pane == 1 && settings-row == 3; }
+                    Text { text: "→ (+)"; color: (settings-pane == 1 && settings-row == 3) ? Theme.text-inverse : Theme.text-body; font-size: 14px; vertical-alignment: center; }
+                    Rectangle { width: 6px; }
+                    DeckViewGlyph { inverted: settings-pane == 1 && settings-row == 3; }
+                    Text { text: "→ (-)"; color: (settings-pane == 1 && settings-row == 3) ? Theme.text-inverse : Theme.text-body; font-size: 14px; vertical-alignment: center; }
+                    Rectangle { width: 6px; }
+                    DeckBumperPill { label: "L4"; inverted: settings-pane == 1 && settings-row == 3; }
+                    DeckBumperPill { label: "R4"; inverted: settings-pane == 1 && settings-row == 3; }
+                    Text { text: "快捷菜单"; color: (settings-pane == 1 && settings-row == 3) ? Theme.text-inverse : Theme.text-body; font-size: 14px; vertical-alignment: center; }
+                }
+
+                SteamSettingsCard {
+                    title: "手柄配色";
+                    subtitle: "在 Switch 2 房间中显示的手柄颜色";
+                    focused: settings-pane == 1 && settings-row == 4;
+                    activated => { settings-pane = 1; settings-row = 4; root.open-slot-color-dropdown(); }
+
+                    Rectangle {
+                        width: 248px;
+                        height: 46px;
+                        border-radius: 3px;
+                        background: (settings-pane == 1 && settings-row == 4) ? #e5e7eb : Theme.bg-control;
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 16px;
+                            alignment: space-between;
+                            width: 100%;
+                            height: 100%;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+                                VerticalLayout { alignment: center; Rectangle { width: 14px; height: 14px; border-radius: 7px; background: joy-left-color; } }
+                                VerticalLayout { alignment: center; Rectangle { width: 14px; height: 14px; border-radius: 7px; background: joy-right-color; } }
+                                Text {
+                                    text: slot-color-label;
+                                    color: (settings-pane == 1 && settings-row == 4) ? Theme.text-inverse : Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: "▾";
+                                color: (settings-pane == 1 && settings-row == 4) ? Theme.text-inverse-sub : Theme.text-secondary;
+                                font-size: 16px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "摇杆死区";
+                    subtitle: "左右摇杆中心过滤范围";
+                    focused: settings-pane == 1 && settings-row == 5;
+                    activated => { settings-pane = 1; settings-row = 5; root.open-deadzone-dropdown(); }
+
+                    SteamDropdownBox {
+                        width: 148px;
+                        value: deadzone-label;
+                        row-focused: settings-pane == 1 && settings-row == 5;
+                    }
+                }
+            }
+
+            // TAB 2: 个人资料
+            if settings-tab == 2: VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+
+                Rectangle {
+                    height: 102px;
+                    border-radius: 3px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.dark-mode ? #2e313a : Theme.divider;
+                    HorizontalLayout {
+                        padding-left: 24px;
+                        padding-right: 24px;
+                        spacing: 20px;
+                        alignment: start;
+                        width: 100%;
+                        height: 100%;
+
+                        VerticalLayout {
+                            alignment: center;
+                            AvatarCircle { diameter: 70px; avatar-image: self-avatar; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 4px;
+                            Text { text: player-name; color: Theme.text-primary; font-size: 23px; font-weight: 700; }
+                            Text {
+                                text: custom-avatar-enabled
+                                    ? "自定义头像 · 在 Switch 2 游戏分享房间中向所有玩家展示"
+                                    : "默认/Steam 头像 · 可修改昵称或更换圆形头像";
+                                color: Theme.text-secondary;
+                                font-size: 14px;
+                            }
+                        }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "修改昵称";
+                    subtitle: "最多 32 字节（约 10 个汉字），加入房间后会显示在对方屏幕上";
+                    focused: settings-pane == 1 && settings-row == 0;
+                    activated => { settings-pane = 1; settings-row = 0; root.open-name-modal(); }
+
+                    Text {
+                        text: player-name;
+                        color: (settings-pane == 1 && settings-row == 0) ? Theme.text-inverse-sub : Theme.text-secondary;
+                        font-size: 15px;
+                        vertical-alignment: center;
+                    }
+                    SteamCardButton {
+                        width: 140px;
+                        label: "编辑";
+                        row-focused: settings-pane == 1 && settings-row == 0;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "更换头像";
+                    subtitle: "支持 Steam 账号头像、内置预设或本机图片（PNG / JPG / WebP）";
+                    focused: settings-pane == 1 && settings-row == 1;
+                    activated => { settings-pane = 1; settings-row = 1; root.open-avatar-modal(); }
+
+                    SteamCardButton {
+                        width: 160px;
+                        label: "选择头像";
+                        row-focused: settings-pane == 1 && settings-row == 1;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "连接密钥状态";
+                    subtitle: "用于与本地 Nintendo Switch 2 建立安全连接";
+                    focused: settings-pane == 1 && settings-row == 2;
+                    activated => { settings-pane = 1; settings-row = 2; }
+
+                    Text {
+                        text: keys-status-label;
+                        color: keys-ready ? Theme.status-ok : Theme.status-warn;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "配置文件目录";
+                    subtitle: "打开保存头像、手柄配置与密钥的文件夹";
+                    focused: settings-pane == 1 && settings-row == 3;
+                    activated => { settings-pane = 1; settings-row = 3; root.open-config-dir(); }
+
+                    SteamCardButton {
+                        width: 160px;
+                        label: "打开目录";
+                        row-focused: settings-pane == 1 && settings-row == 3;
+                    }
+                }
+            }
+
+            // TAB 3: 外观与诊断
+            if settings-tab == 3: VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+
+                SteamSettingsCard {
+                    title: "深色模式（SteamOS 大屏幕风格）";
+                    subtitle: "关闭后切换为经典浅色风格";
+                    focused: settings-pane == 1 && settings-row == 0;
+                    activated => { settings-pane = 1; settings-row = 0; root.toggle-theme(); }
+
+                    SteamToggle {
+                        checked: dark-mode;
+                        row-focused: settings-pane == 1 && settings-row == 0;
+                        toggled => { root.toggle-theme(); }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "Steam 侧边栏快捷菜单（Decky 插件）";
+                    subtitle: decky-plugin-installed ? "已安装，串流中按 ••• 键即可呼出快捷控制" :
+                              decky-installed ? "检测到本机已安装 Decky，可安装侧边栏插件" :
+                              "未检测到 Decky，串流中按 L1 + R1 + 三横杠 呼出内嵌快捷菜单";
+                    focused: settings-pane == 1 && settings-row == 1;
+                    activated => { settings-pane = 1; settings-row = 1; if (decky-installed && !decky-plugin-installed) { root.install-decky-plugin(); } }
+
+                    Text {
+                        text: decky-plugin-installed ? "已启用" : decky-installed ? "安装插件" : "使用内嵌菜单";
+                        color: decky-plugin-installed ? Theme.status-ok : Theme.accent-blue;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "预览串流内嵌快捷菜单";
+                    subtitle: "查看叠加在游戏画面之上的同窗口快捷抽屉";
+                    focused: settings-pane == 1 && settings-row == 2;
+                    activated => { settings-pane = 1; settings-row = 2; page = 5; show-stream-qam = true; qam-focus = 0; }
+
+                    SteamCardButton {
+                        width: 180px;
+                        label: "打开预览";
+                        row-focused: settings-pane == 1 && settings-row == 2;
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 5: EMBEDDED FULLSCREEN LIVE STREAM + INTEGRATED OVERLAY DRAWER
+    // (Single Gamescope window! FFmpeg decodes in background; QAM overlays live video!)
+    // =========================================================================
+    if page == 5: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: #000000;
+
+        if has-live-video: Image {
+            x: 0px;
+            y: 0px;
+            width: 100%;
+            height: 100%;
+            source: live-video-frame;
+            image-fit: contain;
+        }
+
+        if !has-live-video: Text {
+            x: 0px;
+            y: 380px;
+            width: show-stream-qam ? (parent.width - 376px) : parent.width;
+            text: "游戏画面（内嵌全屏串流）";
+            color: #4b525e;
+            font-size: 22px;
+            horizontal-alignment: center;
+        }
+
+        if fps-overlay: Rectangle {
+            x: 16px;
+            y: 14px;
+            width: 128px;
+            height: 28px;
+            border-radius: 3px;
+            background: #000000b8;
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                width: 100%;
+                height: 100%;
+                Text { text: "720p"; color: #b8bcbf; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                Text { text: live-fps-text; color: Theme.status-ok; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+            }
+        }
+
+        // Translucent scrim + right SteamOS Quick Access drawer OVER the live game stream
+        if show-stream-qam: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width - 376px;
+            height: 100%;
+            background: #00000055;
+            TouchArea { clicked => { root.resume-stream(); } }
+        }
+
+        if show-stream-qam: Rectangle {
+            x: parent.width - 376px;
+            y: 0px;
+            width: 376px;
+            height: 100%;
+            background: #1a1c23ee;
+            border-width: 1px;
+            border-color: #2e313a;
+
+            VerticalLayout {
+                alignment: start;
+                padding-top: 28px;
+                padding-left: 20px;
+                padding-right: 20px;
+                spacing: 10px;
+                width: 100%;
+                height: 100%;
+
+                Text { text: "DeckShare"; color: #ffffff; font-size: 20px; font-weight: 700; }
+
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 6px;
+                    alignment: start;
+                    DeckBumperPill { label: "L1"; }
+                    DeckBumperPill { label: "R1"; }
+                    DeckMenuGlyph { cap-size: 20px; }
+                    Text { text: "或"; color: #8b929a; font-size: 12px; vertical-alignment: center; }
+                    DeckBumperPill { label: "L4"; }
+                    DeckBumperPill { label: "R4"; }
+                    Text { text: "开关菜单"; color: #8b929a; font-size: 12px; vertical-alignment: center; }
+                }
+
+                Rectangle {
+                    height: 58px; border-radius: 4px;
+                    background: qam-focus == 0 ? #ffffff : #24262c;
+                    TouchArea { clicked => { qam-focus = 0; root.resume-stream(); } }
+                    VerticalLayout {
+                        padding-left: 16px; alignment: center; spacing: 2px; height: 100%;
+                        Text { text: "继续游戏"; color: qam-focus == 0 ? #0e141b : #ffffff; font-size: 15px; font-weight: 700; }
+                        Text { text: "隐藏菜单并返回全屏画面"; color: qam-focus == 0 ? #4b5563 : #8b929a; font-size: 12px; }
+                    }
+                }
+
+                Rectangle {
+                    height: 56px; border-radius: 4px;
+                    background: qam-focus == 1 ? #ffffff : #24262c;
+                    TouchArea { clicked => { qam-focus = 1; root.toggle-audio-mute(); } }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px; alignment: space-between; width: 100%; height: 100%;
+                        Text { text: "声音输出"; color: qam-focus == 1 ? #0e141b : #ffffff; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                        SteamToggle { checked: !audio-muted; row-focused: qam-focus == 1; toggled => { root.toggle-audio-mute(); } }
+                    }
+                }
+
+                Rectangle {
+                    height: 60px; border-radius: 4px;
+                    background: qam-focus == 2 ? #ffffff : #24262c;
+                    TouchArea { clicked => { qam-focus = 2; root.toggle-fps-overlay(); } }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px; alignment: space-between; width: 100%; height: 100%;
+                        VerticalLayout {
+                            alignment: center; spacing: 2px;
+                            Text { text: "帧率显示"; color: qam-focus == 2 ? #0e141b : #ffffff; font-size: 15px; font-weight: 700; }
+                            Text { text: "左上角精简状态条"; color: qam-focus == 2 ? #4b5563 : #8b929a; font-size: 12px; }
+                        }
+                        SteamToggle { checked: fps-overlay; row-focused: qam-focus == 2; toggled => { root.toggle-fps-overlay(); } }
+                    }
+                }
+
+                Rectangle {
+                    height: 60px; border-radius: 4px;
+                    background: qam-focus == 3 ? #ffffff : #24262c;
+                    TouchArea { clicked => { qam-focus = 3; root.cycle-slot-model(); } }
+                    HorizontalLayout {
+                        padding-left: 16px; padding-right: 16px; alignment: space-between; width: 100%; height: 100%;
+                        VerticalLayout {
+                            alignment: center; spacing: 2px;
+                            Text { text: "切换手柄"; color: qam-focus == 3 ? #0e141b : #ffffff; font-size: 15px; font-weight: 700; }
+                            Text { text: "P1 · " + p1-model-label; color: qam-focus == 3 ? #4b5563 : #8b929a; font-size: 12px; }
+                        }
+                        Text { text: "›"; color: qam-focus == 3 ? #0e141b : #8b929a; font-size: 20px; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    height: 60px; border-radius: 4px;
+                    background: qam-focus == 4 ? #ffffff : #2b1a1c;
+                    TouchArea { clicked => { qam-focus = 4; root.leave-room(); } }
+                    VerticalLayout {
+                        padding-left: 16px; alignment: center; spacing: 2px; height: 100%;
+                        Text { text: "退出游戏分享"; color: qam-focus == 4 ? #dc2626 : #f87171; font-size: 15px; font-weight: 700; }
+                        Text { text: "断开连接并恢复 Wi-Fi"; color: qam-focus == 4 ? #4b5563 : #8b929a; font-size: 12px; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // HOW-TO MODAL OVERLAY (≡ 关闭)
+    // =========================================================================
+    if show-howto-modal: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: #000000b0;
+
+        Rectangle {
+            x: (parent.width - 1000px) / 2;
+            y: (parent.height - 580px) / 2;
+            width: 1000px;
+            height: 580px;
+            border-radius: 6px;
+            background: Theme.bg-modal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding-top: 28px;
+                padding-bottom: 30px;
+                padding-left: 40px;
+                padding-right: 40px;
+                spacing: 20px;
+                width: 100%;
+                height: 100%;
+
+                HorizontalLayout {
+                    height: 32px;
+                    alignment: space-between;
+                    Text { text: "游戏分享的玩法"; color: Theme.text-primary; font-size: 22px; font-weight: 700; vertical-alignment: center; }
+                    TouchArea {
+                        width: 78px; height: 28px;
+                        clicked => { show-howto-modal = false; }
+                        DeckMenuGlyph { text: "关闭"; }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                Rectangle {
+                    border-radius: 4px;
+                    background: Theme.dark-mode ? #12151b : #ebebeb;
+                    vertical-stretch: 1;
+
+                    HorizontalLayout {
+                        padding: 36px;
+                        spacing: 40px;
+                        alignment: center;
+                        width: 100%;
+                        height: 100%;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 14px;
+                            HorizontalLayout { alignment: center; Switch2Graphic {} }
+                            HorizontalLayout { alignment: center; SteamDeckGraphic {} }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 16px;
+                            width: 460px;
+
+                            Text {
+                                text: "请让拥有支持软件的人在 Nintendo Switch 2 上进行以下操作：";
+                                color: Theme.text-primary;
+                                font-size: 19px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text { text: "1. 启动支持游戏分享的软件"; color: Theme.text-body; font-size: 16px; }
+                            Text { text: "2. 在软件中选择「开始游戏分享」并等待连接"; color: Theme.text-body; font-size: 16px; }
+                            Text {
+                                text: "提示：退出游戏分享后，Steam Deck 会自动恢复原来的 Wi-Fi 连接。";
+                                color: Theme.text-secondary;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    SteamFlatButton {
+                        width: 320px;
+                        label: "知道了";
+                        focused: true;
+                        clicked => { show-howto-modal = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // NICKNAME EDIT MODAL OVERLAY
+    // =========================================================================
+    if show-name-modal: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: #000000b8;
+
+        TouchArea {}
+
+        Rectangle {
+            x: (parent.width - 680px) / 2;
+            y: (parent.height - 364px) / 2;
+            width: 680px;
+            height: 364px;
+            border-radius: 6px;
+            background: Theme.bg-modal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding-top: 26px;
+                padding-bottom: 26px;
+                padding-left: 34px;
+                padding-right: 34px;
+                spacing: 16px;
+                width: 100%;
+                height: 100%;
+
+                HorizontalLayout {
+                    height: 30px;
+                    alignment: space-between;
+                    Text {
+                        text: "修改昵称";
+                        color: Theme.text-primary;
+                        font-size: 21px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "已自动请求 Steam 虚拟键盘（亦可按 STEAM + X）";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                Text {
+                    text: "输入希望在 Switch 2 游戏分享房间中显示的名称（最多 32 字节）：";
+                    color: Theme.text-body;
+                    font-size: 14px;
+                }
+
+                Rectangle {
+                    height: 52px;
+                    border-radius: 4px;
+                    background: Theme.dark-mode ? #12151b : #ffffff;
+                    border-width: 2px;
+                    border-color: Theme.accent-blue;
+
+                    name-input := TextInput {
+                        x: 16px;
+                        y: 0px;
+                        width: parent.width - 32px;
+                        height: 100%;
+                        text <=> draft-player-name;
+                        color: Theme.text-primary;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        single-line: true;
+                        init => { self.focus(); }
+                        accepted => { root.save-player-name(self.text); }
+                    }
+                }
+
+                if name-modal-error != "": Text {
+                    text: name-modal-error;
+                    color: #f87171;
+                    font-size: 13px;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        SteamFlatButton {
+                            width: 112px;
+                            height: 46px;
+                            label: "呼出键盘";
+                            focused: name-modal-focus == 0;
+                            clicked => { name-modal-focus = 0; root.trigger-virtual-keyboard(); }
+                        }
+                        if steam-persona-name != "": SteamFlatButton {
+                            width: 168px;
+                            height: 46px;
+                            label: "使用 Steam 昵称";
+                            focused: name-modal-focus == 1;
+                            clicked => { name-modal-focus = 1; root.apply-steam-persona-name(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        SteamFlatButton {
+                            width: 104px;
+                            height: 46px;
+                            label: "取消";
+                            focused: name-modal-focus == 2;
+                            clicked => { name-modal-focus = 2; show-name-modal = false; }
+                        }
+                        SteamFlatButton {
+                            width: 136px;
+                            height: 46px;
+                            label: "保存昵称";
+                            focused: name-modal-focus == 3;
+                            clicked => { name-modal-focus = 3; root.save-player-name(draft-player-name); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 14px;
+                    Text {
+                        text: "← / → 切换按钮 · A 确认 · B 取消";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // AVATAR PICKER MODAL OVERLAY (Controller 4x2 Grid + File Picker + Reset)
+    // =========================================================================
+    if show-avatar-modal: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: #000000b8;
+
+        TouchArea {}
+
+        Rectangle {
+            x: (parent.width - 860px) / 2;
+            y: (parent.height - 560px) / 2;
+            width: 860px;
+            height: 560px;
+            border-radius: 6px;
+            background: Theme.bg-modal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding-top: 24px;
+                padding-bottom: 24px;
+                padding-left: 34px;
+                padding-right: 34px;
+                spacing: 16px;
+                width: 100%;
+                height: 100%;
+
+                HorizontalLayout {
+                    height: 32px;
+                    alignment: space-between;
+                    Text {
+                        text: "选择头像";
+                        color: Theme.text-primary;
+                        font-size: 21px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "自动扫描 ~/Pictures 与 ~/Downloads 图片，亦可选择内置预设";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                // Row 0 of 4x2 circular avatar grid (indices 0..3)
+                HorizontalLayout {
+                    spacing: 14px;
+                    height: 166px;
+
+                    for i in [0, 1, 2, 3]: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 166px;
+                        border-radius: 6px;
+                        background: avatar-picker-focus == i ? Theme.focus-bg : Theme.bg-card;
+                        border-width: avatar-picker-focus == i ? 0px : 1px;
+                        border-color: Theme.dark-mode ? #2a2f3a : Theme.divider;
+
+                        TouchArea {
+                            clicked => {
+                                avatar-picker-focus = i;
+                                root.select-avatar-candidate(i);
+                            }
+                        }
+
+                        if i < avatar-choices.length: VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            padding: 12px;
+                            width: 100%;
+                            height: 100%;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                AvatarCircle {
+                                    diameter: 78px;
+                                    avatar-image: avatar-choices[i].preview;
+                                }
+                            }
+                            Text {
+                                text: avatar-choices[i].label;
+                                color: avatar-picker-focus == i ? Theme.text-inverse : Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: avatar-choices[i].sublabel;
+                                color: avatar-picker-focus == i ? Theme.text-inverse-sub : Theme.text-secondary;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                // Row 1 of 4x2 circular avatar grid (indices 4..7)
+                HorizontalLayout {
+                    spacing: 14px;
+                    height: 166px;
+
+                    for i in [4, 5, 6, 7]: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 166px;
+                        border-radius: 6px;
+                        background: avatar-picker-focus == i ? Theme.focus-bg : Theme.bg-card;
+                        border-width: avatar-picker-focus == i ? 0px : 1px;
+                        border-color: Theme.dark-mode ? #2a2f3a : Theme.divider;
+
+                        TouchArea {
+                            clicked => {
+                                avatar-picker-focus = i;
+                                root.select-avatar-candidate(i);
+                            }
+                        }
+
+                        if i < avatar-choices.length: VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            padding: 12px;
+                            width: 100%;
+                            height: 100%;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                AvatarCircle {
+                                    diameter: 78px;
+                                    avatar-image: avatar-choices[i].preview;
+                                }
+                            }
+                            Text {
+                                text: avatar-choices[i].label;
+                                color: avatar-picker-focus == i ? Theme.text-inverse : Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: avatar-choices[i].sublabel;
+                                color: avatar-picker-focus == i ? Theme.text-inverse-sub : Theme.text-secondary;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Bottom action row (indices 8=同步Steam, 9=文件管理器, 10=恢复默认, 11=关闭)
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        if has-steam-avatar: SteamFlatButton {
+                            width: 172px;
+                            height: 46px;
+                            label: "同步 Steam 头像";
+                            focused: avatar-picker-focus == 8;
+                            clicked => { avatar-picker-focus = 8; root.sync-steam-avatar(); }
+                        }
+                        SteamFlatButton {
+                            width: 192px;
+                            height: 46px;
+                            label: "从文件管理器选择…";
+                            focused: avatar-picker-focus == 9;
+                            clicked => { avatar-picker-focus = 9; root.pick-avatar-file(); }
+                        }
+                        SteamFlatButton {
+                            width: 146px;
+                            height: 46px;
+                            label: "恢复默认头像";
+                            focused: avatar-picker-focus == 10;
+                            clicked => { avatar-picker-focus = 10; root.reset-default-avatar(); }
+                        }
+                    }
+
+                    SteamFlatButton {
+                        width: 106px;
+                        height: 46px;
+                        label: "关闭";
+                        focused: avatar-picker-focus == 11;
+                        clicked => { show-avatar-modal = false; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // STEAMOS SETTINGS DROPDOWN MENU POPOVER (Real selectable list!)
+    // =========================================================================
+    if show-dropdown-modal: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: #00000099;
+
+        TouchArea { clicked => { show-dropdown-modal = false; } }
+
+        Rectangle {
+            x: (parent.width - 500px) / 2;
+            y: (parent.height - min(520px, 118px + dropdown-options.length * 60px)) / 2;
+            width: 500px;
+            height: min(520px, 118px + dropdown-options.length * 60px);
+            border-radius: 6px;
+            background: Theme.bg-modal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding-top: 20px;
+                padding-bottom: 18px;
+                padding-left: 22px;
+                padding-right: 22px;
+                spacing: 8px;
+                width: 100%;
+                height: 100%;
+
+                Text {
+                    text: dropdown-title;
+                    color: Theme.text-primary;
+                    font-size: 19px;
+                    font-weight: 700;
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                for opt[oidx] in dropdown-options: Rectangle {
+                    height: 52px;
+                    border-radius: 4px;
+                    background: dropdown-focus == oidx
+                        ? Theme.focus-bg
+                        : (opt.selected ? (Theme.dark-mode ? #2d313c : #eef2f6) : transparent);
+
+                    TouchArea {
+                        clicked => {
+                            dropdown-focus = oidx;
+                            root.select-dropdown-option(oidx);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        alignment: space-between;
+                        width: 100%;
+                        height: 100%;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+
+                            if opt.has-swatch: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 14px;
+                                        height: 14px;
+                                        border-radius: 7px;
+                                        background: opt.swatch-left;
+                                        border-width: 1px;
+                                        border-color: #00000033;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 14px;
+                                        height: 14px;
+                                        border-radius: 7px;
+                                        background: opt.swatch-right;
+                                        border-width: 1px;
+                                        border-color: #00000033;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: opt.label;
+                                    color: dropdown-focus == oidx ? Theme.text-inverse : Theme.text-primary;
+                                    font-size: 16px;
+                                    font-weight: (dropdown-focus == oidx || opt.selected) ? 700 : 500;
+                                    overflow: elide;
+                                }
+                                if opt.sublabel != "": Text {
+                                    text: opt.sublabel;
+                                    color: dropdown-focus == oidx ? Theme.text-inverse-sub : Theme.text-secondary;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        if opt.selected: Text {
+                            text: "✓";
+                            color: dropdown-focus == oidx ? Theme.text-inverse : Theme.accent-blue;
+                            font-size: 18px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Text {
+                        text: "↑ / ↓ 选择 · A 确认 · B 取消";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // FOOTER BAR (60px on Settings pixel-matched to real SteamOS #121317!)
+    // =========================================================================
+    if page != 5: Rectangle {
+        x: 0px;
+        y: parent.height - (page == 4 ? 60px : 52px);
+        width: 100%;
+        height: page == 4 ? 60px : 52px;
+        background: Theme.bg-footer;
+
+        Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.divider; }
+
+        HorizontalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            alignment: space-between;
+            width: 100%;
+            height: parent.height;
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 28px;
+                    DeckMiniIcon {}
+                    Text {
+                        text: page == 4 ? "Steam Deck" : ("P1 · " + p1-model-label);
+                        color: Theme.text-secondary;
+                        font-size: 15px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 24px;
+                    height: 28px;
+
+                    if page == 0: DeckLetterGlyph { key-label: "X"; text: "设置"; }
+                    if page == 0: DeckMenuGlyph { text: "玩法说明"; }
+                    if page == 2: DeckLetterGlyph { key-label: "Y"; text: "搜索其他"; }
+                    if page == 4 && settings-pane == 1 && settings-tab == 0: DeckLetterGlyph { key-label: "Y"; text: "重新检测"; }
+                    if page == 4 && settings-pane == 1 && settings-tab == 2: DeckLetterGlyph { key-label: "X"; text: "打开配置目录"; }
+                    if page == 0 || page == 2 || page == 4 || page == 6: DeckLetterGlyph { key-label: "A"; text: page == 2 ? "接收" : "选择"; }
+                    DeckLetterGlyph { key-label: "B"; text: page == 3 ? "退出房间" : (page == 4 && settings-pane == 1 ? "返回分类" : "返回"); }
+                }
+            }
+        }
+    }
+}

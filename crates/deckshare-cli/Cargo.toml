@@ -1,0 +1,25 @@
+[package]
+name = "deckshare-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DeckShare CLI — unified Nintendo Switch 2 GameShare client for Steam Deck and Linux"
+
+[[bin]]
+name = "deckshare"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+deckshare-bridge = { path = "../deckshare-bridge" }
+deckshare-core = { path = "../deckshare-core" }
+deckshare-input = { path = "../deckshare-input" }
+deckshare-ipc = { path = "../deckshare-ipc" }
+deckshare-media = { path = "../deckshare-media" }
+deckshare-wifi = { path = "../deckshare-wifi" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true

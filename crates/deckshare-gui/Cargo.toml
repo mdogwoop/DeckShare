@@ -1,0 +1,25 @@
+[package]
+name = "deckshare-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DeckShare Steam Deck Gamescope / Big Picture GUI built with Slint"
+
+[[bin]]
+name = "deckshare-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+deckshare-core = { path = "../deckshare-core" }
+deckshare-input = { path = "../deckshare-input" }
+deckshare-ipc = { path = "../deckshare-ipc" }
+deckshare-wifi = { path = "../deckshare-wifi" }
+image.workspace = true
+libc.workspace = true
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software"] }
+tracing.workspace = true
+
+[build-dependencies]
+slint-build = "1.9"

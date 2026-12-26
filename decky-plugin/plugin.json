@@ -1,0 +1,11 @@
+{
+  "name": "DeckShare",
+  "author": "DeckShare",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["gameshare", "switch2", "streaming", "controller"],
+    "description": "Steam Quick Access Menu sidebar controls for DeckShare (Switch 2 GameShare client).",
+    "image": ""
+  }
+}

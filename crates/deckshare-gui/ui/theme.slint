@@ -1,0 +1,43 @@
+// Authentic SteamOS Gaming Mode (verified against real Steam Deck screenshot) + Official Light
+export global Theme {
+    in-out property <bool> dark-mode: true;
+
+    // Backgrounds pixel-matched to real SteamOS Gaming Mode (20261225191801_1.jpg)
+    out property <color> bg-canvas: dark-mode ? #12151c : #ebebeb;
+    out property <color> bg-header: dark-mode ? #181a21 : #ebebeb;
+    out property <color> bg-sidebar: dark-mode ? #2b2b32 : #e2e4e8;
+    out property <color> bg-panel: dark-mode ? #1a1a21 : #f3f4f6;
+    out property <color> bg-card: dark-mode ? #24262c : #ffffff;
+    out property <color> bg-control: dark-mode ? #43454e : #dfe2e6;
+    out property <color> bg-footer: dark-mode ? #121317 : #e6e8ec;
+    out property <color> bg-modal: dark-mode ? #23252c : #ffffff;
+    out property <color> bg-ring-halo: dark-mode ? #1c1e26 : #f5f5f5;
+    out property <color> bg-ring-inner: dark-mode ? #24262f : #ffffff;
+    out property <color> bg-slot-empty: dark-mode ? #333640 : #e3e3e3;
+
+    // Typography
+    out property <color> text-primary: dark-mode ? #ffffff : #232830;
+    out property <color> text-body: dark-mode ? #dcdedf : #232830;
+    out property <color> text-secondary: dark-mode ? #8b929a : #647082;
+    out property <color> text-section: dark-mode ? #b8bcbf : #4b5563;
+    out property <color> text-inverse: #0e141b;
+    out property <color> text-inverse-sub: #4b5563;
+
+    // Focus & Accents
+    out property <color> focus-bg: #ffffff;
+    out property <color> focus-border: dark-mode ? #ffffff : #18d2c4;
+    out property <color> accent-blue: dark-mode ? #1a9fff : #2b6ce6;
+    out property <color> accent-wave: dark-mode ? #dcdedf : #18a8b8;
+    out property <color> divider: dark-mode ? #2a2f39 : #c2c8d0;
+    out property <color> border-subtle: dark-mode ? #383e4a : #c5cbd3;
+
+    // Status
+    out property <color> status-ok: dark-mode ? #59bf40 : #16a34a;
+    out property <color> status-warn: dark-mode ? #e5a00d : #d97706;
+    out property <color> status-danger: dark-mode ? #f87171 : #dc2626;
+    out property <color> bg-danger: dark-mode ? #2b1a1c : #fee2e2;
+
+    // Glyph caps
+    out property <color> glyph-cap-bg: dark-mode ? #ffffff : #232830;
+    out property <color> glyph-cap-fg: dark-mode ? #0e141b : #ffffff;
+}

@@ -1,0 +1,15 @@
+[package]
+name = "deckshare-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Local Unix domain socket control plane shared by DeckShare CLI, Slint GUI, and Decky QAM plugin"
+
+[dependencies]
+anyhow.workspace = true
+deckshare-core = { path = "../deckshare-core" }
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

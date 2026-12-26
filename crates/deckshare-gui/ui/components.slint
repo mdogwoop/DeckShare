@@ -1,0 +1,576 @@
+import { Theme } from "theme.slint";
+
+// Helper rule for Slint: every fixed-height icon inside a HorizontalLayout is wrapped
+// in a VerticalLayout { alignment: center; } so icons and text share the exact same centerline.
+
+// Authentic Steam Deck circular letter button glyph (A / B / X / Y)
+export component DeckLetterGlyph inherits HorizontalLayout {
+    in property <string> key-label;
+    in property <string> text: "";
+    in property <bool> inverted: false;
+    spacing: 8px;
+    alignment: center;
+    height: 28px;
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: 12px;
+            background: inverted ? Theme.text-inverse : Theme.glyph-cap-bg;
+
+            Text {
+                text: key-label;
+                color: inverted ? #ffffff : Theme.glyph-cap-fg;
+                font-size: 13px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+    }
+
+    if text != "": Text {
+        text: text;
+        color: inverted ? Theme.text-inverse : Theme.text-body;
+        font-size: 14px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+}
+
+// Authentic Steam Deck three-horizontal-bars Menu button (≡)
+export component DeckMenuGlyph inherits HorizontalLayout {
+    in property <string> text: "";
+    in property <length> cap-size: 24px;
+    in property <bool> inverted: false;
+    spacing: 8px;
+    alignment: center;
+    height: 28px;
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: cap-size;
+            height: cap-size;
+            border-radius: cap-size / 2;
+            background: inverted ? Theme.text-inverse : Theme.glyph-cap-bg;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                padding-left: 5px;
+                padding-right: 5px;
+
+                Rectangle { height: 2px; border-radius: 1px; background: inverted ? #ffffff : Theme.glyph-cap-fg; }
+                Rectangle { height: 2px; border-radius: 1px; background: inverted ? #ffffff : Theme.glyph-cap-fg; }
+                Rectangle { height: 2px; border-radius: 1px; background: inverted ? #ffffff : Theme.glyph-cap-fg; }
+            }
+        }
+    }
+
+    if text != "": Text {
+        text: text;
+        color: inverted ? Theme.text-inverse : Theme.text-body;
+        font-size: 14px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+}
+
+// Authentic Steam Deck overlapping-squares View button (⧉)
+export component DeckViewGlyph inherits VerticalLayout {
+    in property <bool> inverted: false;
+    alignment: center;
+    height: 28px;
+
+    Rectangle {
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: inverted ? Theme.text-inverse : Theme.glyph-cap-bg;
+
+        Rectangle {
+            x: 5px;
+            y: 5px;
+            width: 9px;
+            height: 9px;
+            border-radius: 1.5px;
+            border-width: 1.5px;
+            border-color: inverted ? #ffffff : Theme.glyph-cap-fg;
+        }
+        Rectangle {
+            x: 10px;
+            y: 10px;
+            width: 9px;
+            height: 9px;
+            border-radius: 1.5px;
+            background: inverted ? Theme.text-inverse : Theme.glyph-cap-bg;
+            border-width: 1.5px;
+            border-color: inverted ? #ffffff : Theme.glyph-cap-fg;
+        }
+    }
+}
+
+// Steam Deck L1 / R1 / L4 / R4 bumper & back-grip pill
+export component DeckBumperPill inherits VerticalLayout {
+    in property <string> label;
+    in property <bool> inverted: false;
+    alignment: center;
+    height: 28px;
+
+    Rectangle {
+        width: 34px;
+        height: 22px;
+        border-radius: 3px;
+        background: inverted ? #e5e7eb : Theme.bg-control;
+        border-width: 1px;
+        border-color: inverted ? #9ca3af : Theme.border-subtle;
+
+        Text {
+            text: label;
+            color: inverted ? Theme.text-inverse : Theme.text-body;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+        }
+    }
+}
+
+// Open-source Google Material Icons (Apache-2.0 license, 24x24 viewBox)
+// Chosen to match SteamOS Gaming Mode Settings sidebar filled geometric icon style.
+export component SettingsCategoryIcon inherits VerticalLayout {
+    in property <string> kind; // "wifi" | "gamepad" | "profile" | "system"
+    in property <color> icon-color: Theme.text-secondary;
+    in property <length> icon-size: 24px;
+    alignment: center;
+    width: icon-size;
+    height: icon-size;
+
+    if kind == "wifi": Path {
+        width: icon-size;
+        height: icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: icon-color;
+        commands: "M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3c-1.65-1.66-4.34-1.66-6 0zm-4-4l2 2c2.76-2.76 7.24-2.76 10 0l2-2C15.14 9.14 8.87 9.14 5 13z";
+    }
+
+    if kind == "gamepad": Path {
+        width: icon-size;
+        height: icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: icon-color;
+        fill-rule: evenodd;
+        commands: "M21.58 16.09l-1.09-7.66C20.21 6.46 18.52 5 16.53 5H7.47C5.48 5 3.79 6.46 3.51 8.43l-1.09 7.66C2.2 17.63 3.39 19 4.94 19c.68 0 1.32-.27 1.8-.75L9 16h6l2.25 2.25c.48.48 1.13.75 1.8.75 1.56 0 2.75-1.37 2.53-2.91zM11 11H9v2H8v-2H6v-1h2V8h1v2h2v1zm4-1c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm2 3c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z";
+    }
+
+    if kind == "profile": Path {
+        width: icon-size;
+        height: icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: icon-color;
+        commands: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+    }
+
+    if kind == "system": Path {
+        width: icon-size;
+        height: icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: icon-color;
+        fill-rule: evenodd;
+        commands: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    }
+}
+
+// Authentic Valve SteamOS Gaming Mode battery icon (matched to steamui viewBox 0 0 42 36):
+// 39:24 body + 3:8 right terminal nub + dynamic width inner charge bar + charging bolt.
+export component SteamBatteryIcon inherits VerticalLayout {
+    in property <int> percent: 100;
+    in property <bool> charging: false;
+
+    property <int> clamped: max(0, min(100, percent));
+    property <color> level-color: charging
+        ? #59bf40
+        : (clamped <= 10 ? #ef4444 : (clamped <= 20 ? #ffc82c : #59bf40));
+
+    alignment: center;
+    height: 24px;
+
+    Rectangle {
+        width: 28.5px;
+        height: 16px;
+        background: transparent;
+
+        // Outer battery body (matches 39x24 with 3px wall scaled to 26x16 with 2px wall)
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: 26px;
+            height: 16px;
+            border-radius: 1.5px;
+            border-width: 2px;
+            border-color: level-color;
+            background: transparent;
+
+            // Dynamic inner fill bar (exact 2px inner margin all around; max width 18px)
+            if clamped > 0: Rectangle {
+                x: 4px;
+                y: 4px;
+                width: max(2px, 18px * clamped / 100);
+                height: 8px;
+                border-radius: 0.5px;
+                background: level-color;
+            }
+        }
+
+        // Right positive terminal nub (matches x=39..42, y=14..22 scaled to 2.5x6)
+        Rectangle {
+            x: 26px;
+            y: 5px;
+            width: 2.5px;
+            height: 6px;
+            border-top-right-radius: 1px;
+            border-bottom-right-radius: 1px;
+            background: level-color;
+        }
+
+        // Charging lightning bolt overlay (crisp Valve-style white bolt)
+        if charging: Path {
+            x: 6px;
+            y: 1px;
+            width: 14px;
+            height: 14px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            fill: #ffffff;
+            stroke: #121317;
+            stroke-width: 0.8px;
+            MoveTo { x: 9.5; y: 1; }
+            LineTo { x: 3.5; y: 9; }
+            LineTo { x: 8; y: 9; }
+            LineTo { x: 6.5; y: 15; }
+            LineTo { x: 12.5; y: 7; }
+            LineTo { x: 8; y: 7; }
+            Close {}
+        }
+    }
+}
+
+// Small Steam Deck silhouette for the footer bar (vertically centered!)
+export component DeckMiniIcon inherits VerticalLayout {
+    alignment: center;
+    height: 28px;
+
+    Rectangle {
+        width: 40px;
+        height: 20px;
+        border-radius: 5px;
+        background: Theme.dark-mode ? #262a33 : #232830;
+        border-width: 1.5px;
+        border-color: Theme.dark-mode ? #8b929a : #232830;
+
+        Rectangle {
+            x: 9px;
+            y: 3px;
+            width: 22px;
+            height: 14px;
+            border-radius: 2px;
+            background: Theme.dark-mode ? #0e141b : #ffffff;
+        }
+        Rectangle { x: 3.5px; y: 5px; width: 3.5px; height: 3.5px; border-radius: 1.75px; background: #dcdedf; }
+        Rectangle { x: 3.5px; y: 11px; width: 3.5px; height: 3.5px; border-radius: 0.8px; background: #67707b; }
+        Rectangle { x: 33px; y: 5px; width: 3.5px; height: 3.5px; border-radius: 1.75px; background: #dcdedf; }
+        Rectangle { x: 33px; y: 11px; width: 3.5px; height: 3.5px; border-radius: 0.8px; background: #67707b; }
+    }
+}
+
+// Valve SteamOS flat button (solid white focus, clean slate default, centered glyphs!)
+export component SteamFlatButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> focused: false;
+    in property <bool> show-menu-icon: false;
+    callback clicked;
+
+    height: 58px;
+    border-radius: 4px;
+    background: focused ? Theme.focus-bg : Theme.bg-card;
+    border-width: (!Theme.dark-mode && focused) ? 4px : 1px;
+    border-color: focused ? Theme.focus-border : Theme.divider;
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        width: 100%;
+        height: 100%;
+
+        if show-menu-icon: VerticalLayout {
+            alignment: center;
+            DeckMenuGlyph { cap-size: 20px; inverted: focused; }
+        }
+
+        Text {
+            text: label;
+            color: focused ? Theme.text-inverse : Theme.text-primary;
+            font-size: 17px;
+            font-weight: focused ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// SteamOS Gaming Mode pill toggle switch
+export component SteamToggle inherits VerticalLayout {
+    in property <bool> checked: false;
+    in property <bool> row-focused: false;
+    callback toggled;
+    alignment: center;
+
+    Rectangle {
+        width: 50px;
+        height: 26px;
+        border-radius: 13px;
+        background: checked ? Theme.accent-blue : (row-focused ? #9ca3af : #3d4450);
+
+        Rectangle {
+            x: checked ? 27px : 3px;
+            y: 3px;
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: #ffffff;
+            animate x { duration: 120ms; easing: ease-out; }
+        }
+
+        TouchArea {
+            clicked => { root.toggled(); }
+        }
+    }
+}
+
+// Authentic SteamOS Gaming Mode Settings Card (pixel-matched to real SteamOS 20261225191801_1.jpg)
+// Stacked #24262c flat card, generous SteamOS height (84px/74px), crisp white focus block
+export component SteamSettingsCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <bool> focused: false;
+    callback activated;
+
+    height: subtitle != "" ? 84px : 74px;
+    border-radius: 3px;
+    background: focused ? Theme.focus-bg : Theme.bg-card;
+    border-width: focused ? 0px : 1px;
+    border-color: Theme.dark-mode ? #2e313a : Theme.divider;
+
+    TouchArea {
+        clicked => { root.activated(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 24px;
+        padding-right: 22px;
+        spacing: 18px;
+        alignment: space-between;
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+
+            Text {
+                text: title;
+                color: focused ? Theme.text-inverse : Theme.text-primary;
+                font-size: 18px;
+                font-weight: focused ? 700 : 500;
+            }
+            if subtitle != "": Text {
+                text: subtitle;
+                color: focused ? Theme.text-inverse-sub : Theme.text-secondary;
+                font-size: 13px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 10px;
+                @children
+            }
+        }
+    }
+}
+
+// Authentic SteamOS wide dropdown control (matched to "简体中文 ▼" / "稳定 ▼" in real SteamOS)
+export component SteamDropdownBox inherits Rectangle {
+    in property <string> value;
+    in property <bool> row-focused: false;
+    width: 316px;
+    height: 46px;
+    border-radius: 3px;
+    background: row-focused ? #e5e7eb : Theme.bg-control;
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 16px;
+        alignment: space-between;
+        width: 100%;
+        height: 100%;
+
+        Text {
+            text: value;
+            color: row-focused ? Theme.text-inverse : Theme.text-primary;
+            font-size: 16px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: "▾";
+            color: row-focused ? Theme.text-inverse-sub : Theme.text-secondary;
+            font-size: 16px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Authentic SteamOS wide action button inside a settings card (matched to "检查更新" in real SteamOS)
+export component SteamCardButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> row-focused: false;
+    width: 240px;
+    height: 46px;
+    border-radius: 3px;
+    background: row-focused ? Theme.text-inverse : Theme.bg-control;
+
+    Text {
+        text: label;
+        color: #ffffff;
+        font-size: 16px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+// Clean vector Switch 2 silhouette
+export component Switch2Graphic inherits Rectangle {
+    width: 244px;
+    height: 112px;
+    border-radius: 22px;
+    background: #23262e;
+    border-width: 2px;
+    border-color: #4b525e;
+
+    Rectangle {
+        x: 38px; y: 6px; width: 168px; height: 100px; border-radius: 6px; background: #0b0d11;
+        Rectangle {
+            x: 6px; y: 6px; width: 156px; height: 88px; border-radius: 3px; background: #e60012;
+            Text {
+                text: "Switch 2";
+                color: #ffffff;
+                font-size: 24px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                width: 100%;
+                height: 100%;
+            }
+        }
+    }
+    Rectangle { x: 11px; y: 24px; width: 16px; height: 16px; border-radius: 8px; background: #14171d; border-width: 2px; border-color: #67707b; }
+    Rectangle { x: 217px; y: 60px; width: 16px; height: 16px; border-radius: 8px; background: #14171d; border-width: 2px; border-color: #67707b; }
+}
+
+// Clean vector Steam Deck silhouette (twin trackpads, upper sticks, D-pad, ABXY)
+export component SteamDeckGraphic inherits Rectangle {
+    width: 280px;
+    height: 116px;
+    border-radius: 26px;
+    background: #23262e;
+    border-width: 2px;
+    border-color: #4b525e;
+
+    Rectangle {
+        x: 57px; y: 8px; width: 166px; height: 100px; border-radius: 7px; background: #0b0d11;
+        border-width: 1px; border-color: #323741;
+        Rectangle {
+            x: 7px; y: 7px; width: 152px; height: 86px; border-radius: 3px;
+            background: Theme.dark-mode ? #1a1d24 : #ffffff;
+            Rectangle {
+                x: 60px; y: 27px; width: 32px; height: 32px; border-radius: 16px;
+                border-width: 2px; border-color: Theme.dark-mode ? #8b929a : #18a8b8;
+                Rectangle {
+                    x: 11px; y: 11px; width: 10px; height: 10px; border-radius: 5px;
+                    background: Theme.dark-mode ? #dcdedf : #18a8b8;
+                }
+            }
+        }
+    }
+    Rectangle { x: 32px; y: 24px; width: 18px; height: 18px; border-radius: 9px; background: #14171d; border-width: 2px; border-color: #8b929a; }
+    Rectangle { x: 22px; y: 52px; width: 22px; height: 22px; border-radius: 4px; background: #14171d; border-width: 1.5px; border-color: #4b525e; }
+    Rectangle { x: 230px; y: 24px; width: 18px; height: 18px; border-radius: 9px; background: #14171d; border-width: 2px; border-color: #8b929a; }
+    Rectangle { x: 236px; y: 52px; width: 22px; height: 22px; border-radius: 4px; background: #14171d; border-width: 1.5px; border-color: #4b525e; }
+}
+
+// True anti-aliased circular avatar rendered as RGBA in Rust (zero clipping overflow!)
+export component AvatarCircle inherits VerticalLayout {
+    in property <image> avatar-image;
+    in property <length> diameter: 56px;
+    width: diameter;
+    height: diameter;
+    alignment: center;
+
+    Image {
+        width: diameter;
+        height: diameter;
+        source: avatar-image;
+        image-fit: contain;
+    }
+}
+
+// Nintendo Switch / SteamOS style 12-spoke animated radial loading spinner
+export component LoadingSpinner inherits Rectangle {
+    in property <length> spinner-size: 44px;
+    in property <color> spoke-color: Theme.dark-mode ? #ffffff : #333842;
+
+    // Steps 0..11 continuously at ~12.5 FPS via Slint built-in animation-tick()
+    property <int> head: mod(floor(animation-tick() / 80ms), 12);
+
+    pure function spoke-opacity(idx: int) -> float {
+        return max(0.12, 1.0 - mod(head - idx + 12, 12) * 0.08);
+    }
+
+    width: spinner-size;
+    height: spinner-size;
+
+    // 12 radial spokes around 44x44 viewBox (inner r=10, outer r=19, center=22,22)
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(0);  MoveTo { x: 22;    y: 12;    } LineTo { x: 22;    y: 3;     } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(1);  MoveTo { x: 27;    y: 13.34; } LineTo { x: 31.5;  y: 5.55;  } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(2);  MoveTo { x: 30.66; y: 17;    } LineTo { x: 38.45; y: 12.5;  } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(3);  MoveTo { x: 32;    y: 22;    } LineTo { x: 41;    y: 22;    } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(4);  MoveTo { x: 30.66; y: 27;    } LineTo { x: 38.45; y: 31.5;  } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(5);  MoveTo { x: 27;    y: 30.66; } LineTo { x: 31.5;  y: 38.45; } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(6);  MoveTo { x: 22;    y: 32;    } LineTo { x: 22;    y: 41;    } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(7);  MoveTo { x: 17;    y: 30.66; } LineTo { x: 12.5;  y: 38.45; } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(8);  MoveTo { x: 13.34; y: 27;    } LineTo { x: 5.55;  y: 31.5;  } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(9);  MoveTo { x: 12;    y: 22;    } LineTo { x: 3;     y: 22;    } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(10); MoveTo { x: 13.34; y: 17;    } LineTo { x: 5.55;  y: 12.5;  } }
+    Path { viewbox-width: 44; viewbox-height: 44; width: 100%; height: 100%; stroke: spoke-color; stroke-width: 3px; stroke-line-cap: round; opacity: spoke-opacity(11); MoveTo { x: 17;    y: 13.34; } LineTo { x: 12.5;  y: 5.55;  } }
+}
