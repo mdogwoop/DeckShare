@@ -1,6 +1,7 @@
 //! DeckShare Steam Deck Gamescope / Big Picture GUI entry point (Slint).
 mod avatar;
 mod gamepad;
+mod keys_ui;
 mod video_stream;
 
 use anyhow::Result;
@@ -15,7 +16,13 @@ use avatar::{
 use deckshare_core::{
     config::{AppConfig, AppPaths, atomic_write_private, open_directory_in_file_manager},
     logging::{self, LogConfig, LogFormat},
+    passphrase::prod_keys_has_header_key,
     profile::{self, DEFAULT_AVATAR_JPEG},
+};
+use keys_ui::{
+    BrowserEntry, KeyPickerMode, discover_key_candidates, extract_passphrase_from_source,
+    home_dir, import_passphrase_bin_file, import_prod_keys_file, list_directory_entries,
+    pick_via_system_dialog, quick_location_path,
 };
 use deckshare_input::{
     model::{AbxyLayout, ControllerColors, ControllerProfile, SlotId, VirtualControllerModel},
@@ -185,6 +192,8 @@ struct AdapterChoice {
     status_label: String,
 }
 
+const FILE_PICKER_VISIBLE: usize = 7;
+
 struct AppState {
     paths: AppPaths,
     cfg: AppConfig,
@@ -193,6 +202,13 @@ struct AppState {
     adapter_idx: usize,
     active_slot: SlotId,
     active_dropdown: ActiveDropdown,
+    picker_mode: KeyPickerMode,
+    picker_tab: i32,
+    picker_dir: PathBuf,
+    picker_entries: Vec<BrowserEntry>,
+    picker_cursor: usize,
+    picker_window_start: usize,
+    extract_cancel: Option<Arc<AtomicBool>>,
     active_child: Option<Child>,
     scan_started_at: Option<Instant>,
     steam_profile: Option<SteamAccountProfile>,
@@ -217,6 +233,13 @@ impl AppState {
             adapter_idx: 0,
             active_slot: SlotId::P1,
             active_dropdown: ActiveDropdown::None,
+            picker_mode: KeyPickerMode::ProdKeys,
+            picker_tab: 0,
+            picker_dir: home_dir(),
+            picker_entries: Vec::new(),
+            picker_cursor: 0,
+            picker_window_start: 0,
+            extract_cancel: None,
             active_child: None,
             scan_started_at: None,
             steam_profile,
@@ -228,6 +251,89 @@ impl AppState {
         };
         st.refresh_adapters();
         Ok(st)
+    }
+
+    fn open_file_picker(&mut self, mode: KeyPickerMode, win: &DeckShareWindow) {
+        self.picker_mode = mode;
+        self.picker_tab = 0;
+        self.picker_dir = quick_location_path(1).unwrap_or_else(home_dir);
+        self.picker_entries = discover_key_candidates(mode);
+        self.picker_cursor = 0;
+        self.picker_window_start = 0;
+        win.set_file_modal_title(SharedString::from(mode.modal_title()));
+        win.set_file_modal_hint(SharedString::from(mode.modal_hint()));
+        win.set_file_modal_allow_folder(mode.allows_folder_selection());
+        self.sync_file_picker(win);
+        win.set_show_file_modal(true);
+    }
+
+    fn switch_file_picker_tab(&mut self, tab: i32, win: &DeckShareWindow) {
+        let tab = tab.rem_euclid(4);
+        self.picker_tab = tab;
+        if tab == 0 {
+            self.picker_entries = discover_key_candidates(self.picker_mode);
+        } else {
+            let dir = quick_location_path(tab).unwrap_or_else(home_dir);
+            self.picker_dir = dir.clone();
+            self.picker_entries = list_directory_entries(&dir, self.picker_mode);
+        }
+        self.picker_cursor = 0;
+        self.picker_window_start = 0;
+        self.sync_file_picker(win);
+    }
+
+    fn enter_file_picker_dir(&mut self, dir: PathBuf, win: &DeckShareWindow) {
+        if self.picker_tab == 0 {
+            self.picker_tab = 2;
+        }
+        self.picker_dir = dir.clone();
+        self.picker_entries = list_directory_entries(&dir, self.picker_mode);
+        self.picker_cursor = 0;
+        self.picker_window_start = 0;
+        self.sync_file_picker(win);
+    }
+
+    fn move_file_picker(&mut self, delta: i32, win: &DeckShareWindow) {
+        let len = self.picker_entries.len();
+        if len == 0 {
+            return;
+        }
+        let next = (self.picker_cursor as i32 + delta).rem_euclid(len as i32) as usize;
+        self.picker_cursor = next;
+        if self.picker_cursor < self.picker_window_start {
+            self.picker_window_start = self.picker_cursor;
+        } else if self.picker_cursor >= self.picker_window_start + FILE_PICKER_VISIBLE {
+            self.picker_window_start = self.picker_cursor + 1 - FILE_PICKER_VISIBLE;
+        }
+        self.sync_file_picker(win);
+    }
+
+    fn sync_file_picker(&self, win: &DeckShareWindow) {
+        let total = self.picker_entries.len();
+        let end = (self.picker_window_start + FILE_PICKER_VISIBLE).min(total);
+        let items: Vec<FileBrowserItem> = self
+            .picker_entries
+            .get(self.picker_window_start..end)
+            .unwrap_or(&[])
+            .iter()
+            .map(|e| FileBrowserItem {
+                label: SharedString::from(e.label.as_str()),
+                sublabel: SharedString::from(e.sublabel.as_str()),
+                badge: SharedString::from(e.badge.as_str()),
+                is_dir: e.is_dir,
+                is_firmware_dir: e.is_firmware_dir,
+            })
+            .collect();
+        win.set_file_modal_tab(self.picker_tab);
+        win.set_file_modal_path(SharedString::from(if self.picker_tab == 0 {
+            "自动扫描：下载 / 桌面 / 文档 / 主目录 / 外置存储".to_owned()
+        } else {
+            self.picker_dir.display().to_string()
+        }));
+        win.set_file_modal_items(ModelRc::from(Rc::new(VecModel::from(items))));
+        win.set_file_modal_total(total as i32);
+        win.set_file_modal_cursor(self.picker_cursor as i32);
+        win.set_file_modal_focus(self.picker_cursor.saturating_sub(self.picker_window_start) as i32);
     }
 
     fn refresh_self_avatar(&self, win: &DeckShareWindow) {
@@ -357,8 +463,30 @@ impl AppState {
         win.set_keys_status_label(SharedString::from(if keys_ok {
             "已就绪"
         } else {
-            "请先在配置目录放入密钥文件"
+            "未完成导入"
         }));
+        win.set_prod_keys_ready(keys.prod_keys_valid);
+        let prod_detail = if keys.prod_keys_valid {
+            if prod_keys_has_header_key(&self.paths.prod_keys) {
+                format!("已就绪 · {} 组主密钥 · 支持固件提取", keys.prod_keys_master_count)
+            } else {
+                format!("已就绪 · {} 组主密钥（缺少 header_key）", keys.prod_keys_master_count)
+            }
+        } else if keys.prod_keys_present {
+            "文件格式无效，请重新导入 prod.keys".to_owned()
+        } else {
+            "未导入（请先导入 Switch prod.keys）".to_owned()
+        };
+        win.set_prod_keys_detail(SharedString::from(prod_detail));
+        win.set_passphrase_ready(keys.shared_passphrase_valid);
+        let pass_detail = if keys.shared_passphrase_valid {
+            format!("已就绪 · {} 字节 · 0600", keys.shared_passphrase_bytes.unwrap_or(16))
+        } else if keys.shared_passphrase_present {
+            "文件无效（需 16–64 字节二进制）".to_owned()
+        } else {
+            "未导入（可直接导入或从固件包提取）".to_owned()
+        };
+        win.set_passphrase_detail(SharedString::from(pass_detail));
 
         let helper = check_status();
         win.set_helper_status_label(SharedString::from(if helper.passwordless_ping_ok {
@@ -415,7 +543,91 @@ fn settings_row_count(tab: i32) -> i32 {
         0 => 5,
         1 => 6,
         2 => 4,
+        3 => 4,
         _ => 3,
+    }
+}
+
+fn dispatch_key_source(
+    path: PathBuf,
+    mode: KeyPickerMode,
+    app_state: Arc<Mutex<AppState>>,
+    weak: slint::Weak<DeckShareWindow>,
+) {
+    let Some(w) = weak.upgrade() else { return };
+    w.set_show_file_modal(false);
+
+    match mode {
+        KeyPickerMode::ProdKeys => {
+            let st = app_state.lock().unwrap();
+            let _ = st.paths.ensure_initialized();
+            match import_prod_keys_file(&path, &st.paths) {
+                Ok(msg) => {
+                    w.set_keys_feedback_is_error(false);
+                    w.set_keys_feedback_text(SharedString::from(msg));
+                }
+                Err(err) => {
+                    w.set_keys_feedback_is_error(true);
+                    w.set_keys_feedback_text(SharedString::from(err.to_string()));
+                }
+            }
+            st.sync_to_window(&w);
+        }
+        KeyPickerMode::PassphraseBin => {
+            let st = app_state.lock().unwrap();
+            let _ = st.paths.ensure_initialized();
+            match import_passphrase_bin_file(&path, &st.paths) {
+                Ok(msg) => {
+                    w.set_keys_feedback_is_error(false);
+                    w.set_keys_feedback_text(SharedString::from(msg));
+                }
+                Err(err) => {
+                    w.set_keys_feedback_is_error(true);
+                    w.set_keys_feedback_text(SharedString::from(err.to_string()));
+                }
+            }
+            st.sync_to_window(&w);
+        }
+        KeyPickerMode::FirmwareOrNca => {
+            let (paths, cancel) = {
+                let mut st = app_state.lock().unwrap();
+                let _ = st.paths.ensure_initialized();
+                if let Some(old) = st.extract_cancel.take() {
+                    old.store(true, Ordering::Relaxed);
+                }
+                let cancel = Arc::new(AtomicBool::new(false));
+                st.extract_cancel = Some(cancel.clone());
+                (st.paths.clone(), cancel)
+            };
+            w.set_keys_extracting(true);
+            w.set_keys_feedback_is_error(false);
+            w.set_keys_feedback_text(SharedString::from(""));
+
+            let st_bg = app_state.clone();
+            let weak_bg = weak.clone();
+            std::thread::Builder::new()
+                .name("deckshare-key-extract".to_owned())
+                .spawn(move || {
+                    let res = extract_passphrase_from_source(&path, &paths, &cancel);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(w) = weak_bg.upgrade() else { return };
+                        let st = st_bg.lock().unwrap();
+                        w.set_keys_extracting(false);
+                        match res {
+                            Ok(msg) => {
+                                w.set_keys_feedback_is_error(false);
+                                w.set_keys_feedback_text(SharedString::from(msg));
+                            }
+                            Err(err) => {
+                                w.set_keys_feedback_is_error(true);
+                                w.set_keys_feedback_text(SharedString::from(err.to_string()));
+                            }
+                        }
+                        st.sync_to_window(&w);
+                    });
+                })
+                .ok();
+        }
     }
 }
 
@@ -578,7 +790,66 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     capture("12_settings_dropdown.png")?;
     win.set_show_dropdown_modal(false);
 
-    println!("rendered 14 Slint screenshots to {}", out_dir.display());
+    // Capture Key Management tab (Tab 3)
+    win.set_page(4);
+    win.set_settings_pane(1);
+    win.set_settings_tab(3);
+    win.set_settings_row(2);
+    win.set_prod_keys_ready(true);
+    win.set_prod_keys_detail(SharedString::from("已就绪 · 19 组主密钥 · 支持固件提取"));
+    win.set_passphrase_ready(true);
+    win.set_passphrase_detail(SharedString::from("已就绪 · 16 字节 · 0600"));
+    win.set_keys_feedback_is_error(false);
+    win.set_keys_feedback_text(SharedString::from("已成功提取并保存 16 字节 gameshare-passphrase.bin（0600）"));
+    capture("13_settings_keys.png")?;
+
+    // Capture GameScope-native File / Firmware Picker modal
+    win.set_file_modal_title(SharedString::from("从 NCA / 完整固件包提取 passphrase.bin"));
+    win.set_file_modal_hint(SharedString::from(
+        "支持完整固件 .zip、固件文件夹（按 X 选中当前目录）、splay Program .nca 或 ExeFS main NSO",
+    ));
+    win.set_file_modal_allow_folder(true);
+    win.set_file_modal_tab(1);
+    win.set_file_modal_path(SharedString::from("/home/deck/Downloads"));
+    let demo_files = vec![
+        FileBrowserItem {
+            label: SharedString::from(".. （返回上级目录）"),
+            sublabel: SharedString::from("/home/deck"),
+            badge: SharedString::from("上级"),
+            is_dir: true,
+            is_firmware_dir: false,
+        },
+        FileBrowserItem {
+            label: SharedString::from("Firmware 20.0.1.zip"),
+            sublabel: SharedString::from("固件压缩包 · 332.4 MB"),
+            badge: SharedString::from("ZIP"),
+            is_dir: false,
+            is_firmware_dir: false,
+        },
+        FileBrowserItem {
+            label: SharedString::from("Switch_SYSTEM_Dump"),
+            sublabel: SharedString::from("检测到 Switch 固件目录（按 A 进入 / 按 X 选中目录提取）"),
+            badge: SharedString::from("固件"),
+            is_dir: true,
+            is_firmware_dir: true,
+        },
+        FileBrowserItem {
+            label: SharedString::from("splay_program.nca"),
+            sublabel: SharedString::from("NCA 文件 · 14.8 MB"),
+            badge: SharedString::from("NCA"),
+            is_dir: false,
+            is_firmware_dir: false,
+        },
+    ];
+    win.set_file_modal_items(ModelRc::from(Rc::new(VecModel::from(demo_files))));
+    win.set_file_modal_total(4);
+    win.set_file_modal_cursor(1);
+    win.set_file_modal_focus(1);
+    win.set_show_file_modal(true);
+    capture("14_key_file_picker.png")?;
+    win.set_show_file_modal(false);
+
+    println!("rendered 16 Slint screenshots to {}", out_dir.display());
     Ok(())
 }
 
@@ -1302,6 +1573,152 @@ fn main() -> Result<()> {
 
     {
         let st_ref = app_state.clone();
+        win.on_open_keys_dir(move || {
+            let st = st_ref.lock().unwrap();
+            let _ = st.paths.ensure_initialized();
+            let _ = open_directory_in_file_manager(&st.paths.keys_dir);
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_open_prod_keys_picker(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = st_ref.lock().unwrap();
+            st.open_file_picker(KeyPickerMode::ProdKeys, &w);
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_open_passphrase_picker(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = st_ref.lock().unwrap();
+            st.open_file_picker(KeyPickerMode::PassphraseBin, &w);
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_open_firmware_picker(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = st_ref.lock().unwrap();
+            if !st.paths.prod_keys.is_file() {
+                w.set_keys_feedback_is_error(true);
+                w.set_keys_feedback_text(SharedString::from(
+                    "请先导入 prod.keys（需包含 header_key 与 key_area_key），再从 NCA / 固件包提取",
+                ));
+                return;
+            }
+            st.open_file_picker(KeyPickerMode::FirmwareOrNca, &w);
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_cancel_key_extraction(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = st_ref.lock().unwrap();
+            if let Some(cancel) = st.extract_cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            w.set_keys_extracting(false);
+            w.set_keys_feedback_is_error(false);
+            w.set_keys_feedback_text(SharedString::from("已取消提取"));
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_file_modal_switch_tab(move |tab| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = st_ref.lock().unwrap();
+            st.switch_file_picker_tab(tab, &w);
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_file_modal_activate(move |visible_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let action = {
+                let mut st = st_ref.lock().unwrap();
+                let abs_idx = st.picker_window_start + visible_idx.max(0) as usize;
+                let Some(entry) = st.picker_entries.get(abs_idx).cloned() else {
+                    return;
+                };
+                st.picker_cursor = abs_idx;
+                let mode = st.picker_mode;
+                if entry.is_dir {
+                    // In Auto-Discovery tab, clicking a detected firmware directory extracts it directly!
+                    if st.picker_tab == 0 && entry.is_firmware_dir && mode.allows_folder_selection() {
+                        Some((entry.path, mode))
+                    } else {
+                        st.enter_file_picker_dir(entry.path, &w);
+                        None
+                    }
+                } else {
+                    Some((entry.path, mode))
+                }
+            };
+            if let Some((path, mode)) = action {
+                dispatch_key_source(path, mode, st_ref.clone(), weak.clone());
+            }
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_file_modal_use_current_dir(move || {
+            let action = {
+                let st = st_ref.lock().unwrap();
+                if !st.picker_mode.allows_folder_selection() {
+                    return;
+                }
+                // If focused entry is a detected firmware subdirectory, extract that; else extract current dir
+                if let Some(entry) = st.picker_entries.get(st.picker_cursor)
+                    && entry.is_firmware_dir
+                {
+                    Some((entry.path.clone(), st.picker_mode))
+                } else if st.picker_tab != 0 {
+                    Some((st.picker_dir.clone(), st.picker_mode))
+                } else {
+                    None
+                }
+            };
+            if let Some((path, mode)) = action {
+                dispatch_key_source(path, mode, st_ref.clone(), weak.clone());
+            }
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_file_modal_open_system_picker(move |pick_dir| {
+            let mode = st_ref.lock().unwrap().picker_mode;
+            let st_bg = st_ref.clone();
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let picked = pick_via_system_dialog(mode, pick_dir);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(path) = picked {
+                        dispatch_key_source(path, mode, st_bg, weak_bg);
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
         let weak = win.as_weak();
         win.on_open_name_modal(move || {
             let Some(w) = weak.upgrade() else { return };
@@ -1574,9 +1991,14 @@ fn main() -> Result<()> {
     // Unified gamepad + keyboard navigation handlers
     // Settings uses authentic SteamOS 2-level Left/Right hierarchy (pane 0 = sidebar, pane 1 = cards)
     {
+        let st_ref = app_state.clone();
         let weak = win.as_weak();
         win.on_navigate_up(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                st_ref.lock().unwrap().move_file_picker(-1, &w);
+                return;
+            }
             if w.get_show_dropdown_modal() {
                 let count = w.get_dropdown_options().row_count() as i32;
                 if count > 0 {
@@ -1603,7 +2025,7 @@ fn main() -> Result<()> {
                 0 => w.set_home_focus((w.get_home_focus() + 2) % 3),
                 4 => {
                     if w.get_settings_pane() == 0 {
-                        w.set_settings_tab((w.get_settings_tab() + 3) % 4);
+                        w.set_settings_tab((w.get_settings_tab() + 4) % 5);
                         w.set_settings_row(0);
                     } else {
                         let max = settings_row_count(w.get_settings_tab());
@@ -1617,9 +2039,14 @@ fn main() -> Result<()> {
         });
     }
     {
+        let st_ref = app_state.clone();
         let weak = win.as_weak();
         win.on_navigate_down(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                st_ref.lock().unwrap().move_file_picker(1, &w);
+                return;
+            }
             if w.get_show_dropdown_modal() {
                 let count = w.get_dropdown_options().row_count() as i32;
                 if count > 0 {
@@ -1646,7 +2073,7 @@ fn main() -> Result<()> {
                 0 => w.set_home_focus((w.get_home_focus() + 1) % 3),
                 4 => {
                     if w.get_settings_pane() == 0 {
-                        w.set_settings_tab((w.get_settings_tab() + 1) % 4);
+                        w.set_settings_tab((w.get_settings_tab() + 1) % 5);
                         w.set_settings_row(0);
                     } else {
                         let max = settings_row_count(w.get_settings_tab());
@@ -1663,6 +2090,10 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_navigate_left(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 3) % 4);
+                return;
+            }
             if w.get_show_dropdown_modal() { return; }
             if w.get_show_name_modal() {
                 let has_steam_name = !w.get_steam_persona_name().is_empty();
@@ -1704,6 +2135,10 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_navigate_right(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 1) % 4);
+                return;
+            }
             if w.get_show_dropdown_modal() { return; }
             if w.get_show_name_modal() {
                 let has_steam_name = !w.get_steam_persona_name().is_empty();
@@ -1745,6 +2180,10 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_confirm_action(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                w.invoke_file_modal_activate(w.get_file_modal_focus());
+                return;
+            }
             if w.get_show_dropdown_modal() {
                 let idx = w.get_dropdown_focus();
                 w.invoke_select_dropdown_option(idx);
@@ -1803,10 +2242,24 @@ fn main() -> Result<()> {
                             (1, 5) => w.invoke_open_deadzone_dropdown(),
                             (2, 0) => w.invoke_open_name_modal(),
                             (2, 1) => w.invoke_open_avatar_modal(),
+                            (2, 2) => {
+                                w.set_settings_tab(3);
+                                w.set_settings_row(0);
+                            }
                             (2, 3) => w.invoke_open_config_dir(),
-                            (3, 0) => w.invoke_toggle_theme(),
-                            (3, 1) => w.invoke_install_decky_plugin(),
+                            (3, 0) => w.invoke_open_prod_keys_picker(),
+                            (3, 1) => w.invoke_open_passphrase_picker(),
                             (3, 2) => {
+                                if w.get_keys_extracting() {
+                                    w.invoke_cancel_key_extraction();
+                                } else {
+                                    w.invoke_open_firmware_picker();
+                                }
+                            }
+                            (3, 3) => w.invoke_open_keys_dir(),
+                            (4, 0) => w.invoke_toggle_theme(),
+                            (4, 1) => w.invoke_install_decky_plugin(),
+                            (4, 2) => {
                                 w.set_page(5);
                                 w.set_show_stream_qam(true);
                                 w.set_qam_focus(0);
@@ -1834,6 +2287,10 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_back_action(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                w.set_show_file_modal(false);
+                return;
+            }
             if w.get_show_dropdown_modal() {
                 w.set_show_dropdown_modal(false);
                 return;
@@ -1870,12 +2327,18 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_x_action(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                w.invoke_file_modal_use_current_dir();
+                return;
+            }
             if w.get_page() == 0 {
                 w.set_page(4);
                 w.set_settings_pane(0);
                 w.set_settings_row(0);
             } else if w.get_page() == 4 && w.get_settings_pane() == 1 && w.get_settings_tab() == 2 {
                 w.invoke_open_config_dir();
+            } else if w.get_page() == 4 && w.get_settings_pane() == 1 && w.get_settings_tab() == 3 {
+                w.invoke_open_keys_dir();
             }
         });
     }
@@ -1883,6 +2346,10 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_y_action(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_show_file_modal() {
+                w.invoke_file_modal_open_system_picker(false);
+                return;
+            }
             if w.get_page() == 2 {
                 w.invoke_rescan_room();
             } else if w.get_page() == 4 && w.get_settings_pane() == 1 && w.get_settings_tab() == 0 {
@@ -1908,10 +2375,24 @@ fn main() -> Result<()> {
         });
     }
     {
-        win.on_l1_action(move || {});
+        let weak = win.as_weak();
+        win.on_l1_action(move || {
+            if let Some(w) = weak.upgrade()
+                && w.get_show_file_modal()
+            {
+                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 3) % 4);
+            }
+        });
     }
     {
-        win.on_r1_action(move || {});
+        let weak = win.as_weak();
+        win.on_r1_action(move || {
+            if let Some(w) = weak.upgrade()
+                && w.get_show_file_modal()
+            {
+                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 1) % 4);
+            }
+        });
     }
 
     // Spawn Linux joydev gamepad navigator thread

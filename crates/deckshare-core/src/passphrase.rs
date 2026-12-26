@@ -5,11 +5,12 @@ use aes::{
     cipher::{BlockDecrypt, BlockEncrypt, KeyInit},
 };
 use anyhow::{Context, Result, bail, ensure};
+use flate2::read::DeflateDecoder;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Cursor, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -19,6 +20,8 @@ const HEADER: usize = 0xc00;
 const TITLE: u64 = 0x0100000000001048;
 const IMAGE_SHA: &str = "fda129244ada2e908a05d9cc971d66a185dfd3be119b6f5e35c5087499f49a76";
 const PASSPHRASE_OFFSET: usize = 0x6c1520;
+const MAX_SCAN_ENTRIES: usize = 20_000;
+const ZIP_MAGIC: [u8; 4] = [0x50, 0x4b, 0x03, 0x04];
 
 struct Keyset(BTreeMap<String, Vec<u8>>);
 
@@ -124,9 +127,10 @@ fn ctr(data: &mut [u8], key: &[u8; 16], upper: &[u8], absolute: u64) -> Result<(
     Ok(())
 }
 
-fn header(file: &mut File, keys: &Keyset) -> Result<(Vec<u8>, bool)> {
+fn header<R: Read>(reader: &mut R, keys: &Keyset) -> Result<(Vec<u8>, bool)> {
     let mut bytes = vec![0; HEADER];
-    file.read_exact(&mut bytes)
+    reader
+        .read_exact(&mut bytes)
         .context("could not read NCA header")?;
     let plaintext = matches!(part(&bytes, 0x200, 4)?, b"NCA2" | b"NCA3");
     if !plaintext {
@@ -139,7 +143,13 @@ fn header(file: &mut File, keys: &Keyset) -> Result<(Vec<u8>, bool)> {
     Ok((bytes, plaintext))
 }
 
-fn main_from_nca(file: &mut File, h: &[u8], plaintext: bool, keys: &Keyset) -> Result<Vec<u8>> {
+fn main_from_nca<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    h: &[u8],
+    plaintext: bool,
+    keys: &Keyset,
+) -> Result<Vec<u8>> {
     ensure!(
         u64le(h, 0x210)? == TITLE && h[0x205] == 0,
         "not a Switch splay program NCA"
@@ -148,7 +158,6 @@ fn main_from_nca(file: &mut File, h: &[u8], plaintext: bool, keys: &Keyset) -> R
         part(h, 0x230, 16)?.iter().all(|b| *b == 0),
         "rights-managed NCA is unsupported"
     );
-    let file_len = file.metadata()?.len();
     ensure!(
         u64le(h, 0x208)? == file_len,
         "split or truncated NCA is unsupported"
@@ -174,8 +183,8 @@ fn main_from_nca(file: &mut File, h: &[u8], plaintext: bool, keys: &Keyset) -> R
         }
         ensure!(found.is_none(), "ambiguous ExeFS sections");
         let mut section = vec![0; bounded(end - start)?];
-        file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut section)?;
+        reader.seek(SeekFrom::Start(start))?;
+        reader.read_exact(&mut section)?;
         ensure!(
             matches!(fs[4], 1 | 3),
             "unsupported NCA encryption (requires standard AES-CTR)"
@@ -378,20 +387,212 @@ fn linked(path: &Path) -> Result<bool> {
     Ok(fs::symlink_metadata(path)?.file_type().is_symlink())
 }
 
+fn is_nca_candidate_name(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    if base.is_empty() {
+        return false;
+    }
+    let lower = base.to_ascii_lowercase();
+    lower.ends_with(".nca") || lower == "00"
+}
+
+struct ZipEntryMeta {
+    name: String,
+    method: u16,
+    comp_size: u64,
+    uncomp_size: u64,
+    local_header_offset: u64,
+}
+
+fn u16le(data: &[u8], offset: usize) -> Result<u16> {
+    Ok(u16::from_le_bytes(part(data, offset, 2)?.try_into()?))
+}
+
+fn parse_zip_central_directory(file: &mut File) -> Result<Vec<ZipEntryMeta>> {
+    let file_len = file.metadata()?.len();
+    ensure!(file_len >= 22, "ZIP archive is truncated");
+    let tail_len = file_len.min(65_536 + 22) as usize;
+    file.seek(SeekFrom::Start(file_len - tail_len as u64))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)?;
+
+    // Locate End of Central Directory record (PK\x05\x06) from end
+    let mut eocd_pos = None;
+    for pos in (0..=tail_len - 22).rev() {
+        if tail[pos..pos + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            let comment_len = u16le(&tail, pos + 20)? as usize;
+            if pos + 22 + comment_len == tail_len {
+                eocd_pos = Some(pos);
+                break;
+            }
+        }
+    }
+    let eocd = eocd_pos.context("invalid ZIP archive (missing central directory)")?;
+    let entry_count = u16le(&tail, eocd + 10)? as usize;
+    let cd_size = u32le(&tail, eocd + 12)?;
+    let cd_offset = u32le(&tail, eocd + 16)? as u64;
+    ensure!(
+        entry_count <= MAX_SCAN_ENTRIES,
+        "ZIP archive exceeds maximum entry scan limit"
+    );
+    ensure!(
+        cd_offset.saturating_add(cd_size as u64) <= file_len && cd_size <= 32 * 1024 * 1024,
+        "ZIP central directory bounds are invalid"
+    );
+
+    file.seek(SeekFrom::Start(cd_offset))?;
+    let mut cd = vec![0u8; cd_size];
+    file.read_exact(&mut cd)?;
+
+    let mut entries = Vec::with_capacity(entry_count.min(1024));
+    let mut pos = 0usize;
+    for _ in 0..entry_count {
+        ensure!(
+            pos + 46 <= cd.len() && cd[pos..pos + 4] == [0x50, 0x4b, 0x01, 0x02],
+            "corrupted ZIP central directory entry"
+        );
+        let method = u16le(&cd, pos + 10)?;
+        let comp_size = u32le(&cd, pos + 20)? as u64;
+        let uncomp_size = u32le(&cd, pos + 24)? as u64;
+        let name_len = u16le(&cd, pos + 28)? as usize;
+        let extra_len = u16le(&cd, pos + 30)? as usize;
+        let comment_len = u16le(&cd, pos + 32)? as usize;
+        let local_header_offset = u32le(&cd, pos + 42)? as u64;
+        let name = String::from_utf8_lossy(part(&cd, pos + 46, name_len)?).into_owned();
+        pos = pos
+            .checked_add(46 + name_len + extra_len + comment_len)
+            .context("ZIP entry length overflow")?;
+        if !name.ends_with('/') {
+            entries.push(ZipEntryMeta {
+                name,
+                method,
+                comp_size,
+                uncomp_size,
+                local_header_offset,
+            });
+        }
+    }
+    Ok(entries)
+}
+
+fn zip_entry_data_offset(file: &mut File, entry: &ZipEntryMeta) -> Result<u64> {
+    file.seek(SeekFrom::Start(entry.local_header_offset))?;
+    let mut lh = [0u8; 30];
+    file.read_exact(&mut lh)?;
+    ensure!(
+        lh[..4] == ZIP_MAGIC,
+        "invalid ZIP local file header for {}",
+        entry.name
+    );
+    let name_len = u16le(&lh, 26)? as u64;
+    let extra_len = u16le(&lh, 28)? as u64;
+    entry
+        .local_header_offset
+        .checked_add(30 + name_len + extra_len)
+        .context("ZIP data offset overflow")
+}
+
+fn read_zip_entry_prefix(file: &mut File, entry: &ZipEntryMeta, max_bytes: usize) -> Result<Vec<u8>> {
+    let data_offset = zip_entry_data_offset(file, entry)?;
+    file.seek(SeekFrom::Start(data_offset))?;
+    let mut limited = file.take(entry.comp_size);
+    let mut out = vec![0u8; max_bytes];
+    match entry.method {
+        0 => {
+            limited.read_exact(&mut out)?;
+        }
+        8 => {
+            let mut dec = DeflateDecoder::new(limited);
+            dec.read_exact(&mut out)?;
+        }
+        other => bail!("unsupported ZIP compression method {other} for {}", entry.name),
+    }
+    Ok(out)
+}
+
+fn read_zip_entry_full(file: &mut File, entry: &ZipEntryMeta) -> Result<Vec<u8>> {
+    let expected = bounded(entry.uncomp_size)?;
+    let data_offset = zip_entry_data_offset(file, entry)?;
+    file.seek(SeekFrom::Start(data_offset))?;
+    let limited = file.take(entry.comp_size);
+    let mut out = Vec::with_capacity(expected);
+    match entry.method {
+        0 => {
+            limited.take(expected as u64 + 1).read_to_end(&mut out)?;
+        }
+        8 => {
+            let dec = DeflateDecoder::new(limited);
+            dec.take(expected as u64 + 1).read_to_end(&mut out)?;
+        }
+        other => bail!("unsupported ZIP compression method {other} for {}", entry.name),
+    }
+    ensure!(
+        out.len() == expected,
+        "ZIP entry {} size mismatch (expected {}, got {})",
+        entry.name,
+        expected,
+        out.len()
+    );
+    Ok(out)
+}
+
+fn source_main_from_zip(
+    file: &mut File,
+    keys: &Keyset,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>> {
+    let entries = parse_zip_central_directory(file)?;
+    let mut found = None;
+    for entry in &entries {
+        ensure!(!cancel.load(Ordering::Relaxed), "extraction cancelled");
+        if !is_nca_candidate_name(&entry.name) {
+            continue;
+        }
+        if entry.uncomp_size < HEADER as u64 || entry.uncomp_size > LIMIT as u64 {
+            continue;
+        }
+        if entry.method != 0 && entry.method != 8 {
+            continue;
+        }
+        let Ok(prefix) = read_zip_entry_prefix(file, entry, HEADER) else {
+            continue;
+        };
+        let mut hdr_cur = Cursor::new(prefix);
+        let Ok((h, plain)) = header(&mut hdr_cur, keys) else {
+            continue;
+        };
+        if u64le(&h, 0x210)? != TITLE || h[0x205] != 0 {
+            continue;
+        }
+        ensure!(
+            found.is_none(),
+            "multiple splay Program NCAs found in firmware archive; extract and select the intended NCA directly"
+        );
+        let full_nca = read_zip_entry_full(file, entry)?;
+        let len = full_nca.len() as u64;
+        let mut cursor = Cursor::new(full_nca);
+        found = Some(main_from_nca(&mut cursor, len, &h, plain, keys)?);
+    }
+    found.context("no Switch splay Program NCA (0100000000001048) found in firmware ZIP")
+}
+
 fn source_main(source: &Path, keys_path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>> {
     ensure!(
         !linked(source)?,
         "symlinks are not accepted as extraction sources"
     );
     if source.is_file() {
-        ensure!(
-            source.metadata()?.len() <= LIMIT as u64,
-            "input is too large"
-        );
         let mut file = File::open(source)?;
+        let file_len = file.metadata()?.len();
+        ensure!(file_len >= 4, "input file is too small");
         let mut magic = [0; 4];
         file.read_exact(&mut magic)?;
         file.seek(SeekFrom::Start(0))?;
+        if magic == ZIP_MAGIC {
+            let keys = Keyset::load(keys_path)?;
+            return source_main_from_zip(&mut file, &keys, cancel);
+        }
+        ensure!(file_len <= LIMIT as u64, "input is too large");
         if magic == *b"NSO0" {
             let mut bytes = Vec::new();
             file.take((LIMIT + 1) as u64).read_to_end(&mut bytes)?;
@@ -399,57 +600,56 @@ fn source_main(source: &Path, keys_path: &Path, cancel: &AtomicBool) -> Result<V
         }
         let keys = Keyset::load(keys_path)?;
         let (h, plain) = header(&mut file, &keys)?;
-        return main_from_nca(&mut file, &h, plain, &keys);
+        return main_from_nca(&mut file, file_len, &h, plain, &keys);
     }
-    let registered = if source.join("Contents/registered").is_dir() {
+    let scan_root = if source.join("Contents/registered").is_dir() {
         source.join("Contents/registered")
-    } else if source
-        .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("registered"))
-    {
+    } else if source.is_dir() {
         source.to_owned()
     } else {
         bail!(
-            "choose a mounted SYSTEM root, Contents/registered, a splay Program NCA, or its ExeFS main NSO"
+            "choose a Switch firmware folder (or SYSTEM/Contents/registered), firmware .zip, splay Program NCA, or ExeFS main NSO"
         );
     };
     ensure!(
-        !linked(&registered)?,
-        "linked registered directory is not accepted"
+        !linked(&scan_root)?,
+        "linked firmware directory is not accepted"
     );
     let keys = Keyset::load(keys_path)?;
-    let mut pending = vec![(registered, 0)];
-    let mut visited = 0;
+    let mut pending = vec![(scan_root, 0usize)];
+    let mut visited = 0usize;
     let mut found = None;
     while let Some((directory, depth)) = pending.pop() {
         ensure!(!cancel.load(Ordering::Relaxed), "extraction cancelled");
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
             visited += 1;
-            ensure!(visited <= 20_000, "directory scan limit exceeded");
+            ensure!(visited <= MAX_SCAN_ENTRIES, "directory scan limit exceeded");
             let path = entry.path();
-            ensure!(
-                !linked(&path)?,
-                "linked files are not accepted in SYSTEM content"
-            );
+            if linked(&path)? {
+                continue;
+            }
             if path.is_dir() {
-                if depth < 2 {
+                if depth < 3 {
                     pending.push((path, depth + 1));
                 }
                 continue;
             }
             let candidate = path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("nca"))
-                || path.file_name().is_some_and(|n| n == "00");
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(is_nca_candidate_name);
             if !candidate {
                 continue;
             }
             let mut file = File::open(&path)?;
-            if file.metadata()?.len() < HEADER as u64 {
+            let file_len = file.metadata()?.len();
+            if file_len < HEADER as u64 || file_len > LIMIT as u64 {
                 continue;
             }
-            let (h, plain) = header(&mut file, &keys)?;
+            let Ok((h, plain)) = header(&mut file, &keys) else {
+                continue;
+            };
             if u64le(&h, 0x210)? != TITLE || h[0x205] != 0 {
                 continue;
             }
@@ -457,10 +657,18 @@ fn source_main(source: &Path, keys_path: &Path, cancel: &AtomicBool) -> Result<V
                 found.is_none(),
                 "multiple splay Program NCAs found; select the intended NCA file directly"
             );
-            found = Some(main_from_nca(&mut file, &h, plain, &keys)?);
+            found = Some(main_from_nca(&mut file, file_len, &h, plain, &keys)?);
         }
     }
-    found.context("no Switch splay Program NCA found")
+    found.context("no Switch splay Program NCA (0100000000001048) found in selected folder")
+}
+
+/// Inspect whether a `prod.keys` file contains the `header_key` needed for NCA/firmware extraction.
+pub fn prod_keys_has_header_key(keys: &Path) -> bool {
+    Keyset::load(keys)
+        .ok()
+        .and_then(|k| k.get::<32>("header_key").ok())
+        .is_some()
 }
 
 /// Writes exactly 16 bytes with 0600 permissions using create_new; never overwrites an existing file.
@@ -470,11 +678,27 @@ pub fn extract_to_file(
     output: &Path,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    extract_to_managed_file(source, keys, output, false, cancel)
+}
+
+/// Extracts the 16-byte GameShare passphrase from an NCA, NSO, firmware ZIP, or firmware directory.
+/// When `overwrite` is true, writes atomically with `0600` permissions (for managed `~/.config/deckshare/keys/`).
+pub fn extract_to_managed_file(
+    source: &Path,
+    keys: &Path,
+    output: &Path,
+    overwrite: bool,
+    cancel: &AtomicBool,
+) -> Result<()> {
     let nso = source_main(source, keys, cancel)?;
     ensure!(!cancel.load(Ordering::Relaxed), "extraction cancelled");
     let secret = secret_from_nso(&nso)?;
     ensure!(!cancel.load(Ordering::Relaxed), "extraction cancelled");
-    save_secret(output, &secret)
+    if overwrite {
+        crate::config::atomic_write_private(output, &secret, 0o600)
+    } else {
+        save_secret(output, &secret)
+    }
 }
 
 fn save_secret(output: &Path, secret: &[u8; 16]) -> Result<()> {
@@ -531,5 +755,92 @@ mod tests {
             nso[0x10 + i * 16..0x14 + i * 16].copy_from_slice(&256u32.to_le_bytes());
         }
         assert!(secret_from_nso(&nso).is_err());
+    }
+
+    #[test]
+    fn scans_synthetic_zip_stored_and_deflated_entries() {
+        use flate2::{Compression, write::DeflateEncoder};
+        // Build a minimal valid ZIP containing 1 stored file + 1 deflated .nca file (invalid header -> cleanly skipped)
+        let mut zip_bytes = Vec::new();
+        let entries_spec: Vec<(&str, u16, Vec<u8>)> = vec![
+            ("readme.txt", 0, b"hello".to_vec()),
+            ("firmware/dummy.nca", 8, vec![0x42u8; HEADER + 64]),
+        ];
+        let mut cd = Vec::new();
+        for (name, method, raw) in &entries_spec {
+            let lh_offset = zip_bytes.len() as u32;
+            let comp = if *method == 8 {
+                let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
+                enc.write_all(raw).unwrap();
+                enc.finish().unwrap()
+            } else {
+                raw.clone()
+            };
+            // Local file header
+            zip_bytes.extend_from_slice(&ZIP_MAGIC);
+            zip_bytes.extend_from_slice(&20u16.to_le_bytes());
+            zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+            zip_bytes.extend_from_slice(&method.to_le_bytes());
+            zip_bytes.extend_from_slice(&0u32.to_le_bytes()); // time/date
+            zip_bytes.extend_from_slice(&0u32.to_le_bytes()); // crc
+            zip_bytes.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            zip_bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            zip_bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+            zip_bytes.extend_from_slice(name.as_bytes());
+            zip_bytes.extend_from_slice(&comp);
+
+            // Central directory entry
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&method.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(comp.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&lh_offset.to_le_bytes());
+            cd.extend_from_slice(name.as_bytes());
+        }
+        let cd_offset = zip_bytes.len() as u32;
+        zip_bytes.extend_from_slice(&cd);
+        // EOCD
+        zip_bytes.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        zip_bytes.extend_from_slice(&0u32.to_le_bytes());
+        zip_bytes.extend_from_slice(&(entries_spec.len() as u16).to_le_bytes());
+        zip_bytes.extend_from_slice(&(entries_spec.len() as u16).to_le_bytes());
+        zip_bytes.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+        zip_bytes.extend_from_slice(&cd_offset.to_le_bytes());
+        zip_bytes.extend_from_slice(&0u16.to_le_bytes());
+
+        let tmp_dir = std::env::temp_dir().join(format!("deckshare-zip-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let zip_path = tmp_dir.join("fw.zip");
+        let keys_path = tmp_dir.join("prod.keys");
+        fs::write(&zip_path, &zip_bytes).unwrap();
+        fs::write(&keys_path, "header_key = 0000000000000000000000000000000000000000000000000000000000000000\n").unwrap();
+
+        let mut f = File::open(&zip_path).unwrap();
+        let parsed = parse_zip_central_directory(&mut f).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[1].name, "firmware/dummy.nca");
+        let prefix = read_zip_entry_prefix(&mut f, &parsed[1], HEADER).unwrap();
+        assert_eq!(prefix.len(), HEADER);
+        assert!(prefix.iter().all(|&b| b == 0x42));
+
+        // End-to-end extraction cleanly fails closed (no matching splay NCA)
+        let out_path = tmp_dir.join("pass.bin");
+        let err = extract_to_file(&zip_path, &keys_path, &out_path, &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(err.to_string().contains("0100000000001048"));
+        assert!(!out_path.exists());
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

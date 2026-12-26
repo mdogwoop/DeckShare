@@ -1,16 +1,40 @@
 # DeckShare
 
-**DeckShare** merges **NS2GameShare** and **Deck-Receiver** into a unified, Rust-first CLI client for local Nintendo Switch 2 GameShare on Steam Deck and Linux.
+**DeckShare** merges **NS2GameShare** and **Deck-Receiver** into a unified, Rust-first Nintendo Switch 2 local GameShare client for Steam Deck (SteamOS Gaming Mode) and Linux.
 
-- **Pure Rust Workspace** (English structured logging via `tracing`, zero C-compiler requirement so it builds cleanly on SteamOS with `rust-lld` + `musl`).
-- **Retained proven layers**: keeps the verified Python `ldn` wireless backend behind a minimal root-owned helper (`deckshare-wifi-helper`), keeps `ffplay`/`ffmpeg` for video & audio playback, and preserves ESP32 / FX2LP bridge code & firmware under `crates/deckshare-bridge` and `firmware/`.
+- **Pure Rust Workspace + Slint SteamOS GUI**: unified English `tracing` logging, zero C-compiler requirement (`rust-lld` + `musl` on SteamOS), embedded FFmpeg low-latency video playback in a single Gamescope window, authentic SteamOS Gaming Mode Settings with Material Icons and dynamic battery status, plus built-in **Key Management** (`prod.keys`, `passphrase.bin`, and NCA / NSO / full Switch firmware `.zip` & directory extraction).
+- **Retained proven layers**: keeps the verified Python `ldn` wireless backend behind a minimal root-owned helper (`deckshare-wifi-helper`), keeps `ffmpeg`/`ffplay` for media playback, and preserves ESP32 / FX2LP bridge code & firmware under `crates/deckshare-bridge` and `firmware/`.
 - **One-time root setup**: installs `/var/lib/deckshare/libexec/deckshare-wifi-helper` and a no-wildcard `/etc/sudoers.d/zz-deckshare-wifi` rule without touching SteamOS's read-only `/usr` partition.
 
 ---
 
 ## Quick Start
 
-### 1. Build
+### 1. One-Command Install (Steam Deck & Linux)
+
+```bash
+git clone https://github.com/mdogwoop/DeckShare.git
+cd DeckShare
+./install.sh
+```
+
+`install.sh` automatically:
+1. Builds the Release CLI (`deckshare`), Wi-Fi helper (`deckshare-wifi-helper`), and Slint SteamOS GUI (`deckshare-gui`).
+2. Installs user binaries into `~/.local/share/deckshare` and symlinks `~/.local/bin/{deckshare,deckshare-gui}` (never touches SteamOS's read-only `/usr`).
+3. Initializes `~/.config/deckshare` (`0700`) and runs the one-time passwordless Wi-Fi helper setup (`sudo deckshare setup install`).
+4. Registers **DeckShare** as a Non-Steam Game in Steam Gaming Mode and writes a `.desktop` entry.
+
+Useful installer flags:
+```bash
+./install.sh --help                  # Show all options
+./install.sh --dry-run               # Preview actions without modifying files
+./install.sh --no-build              # Install already-compiled release binaries
+./install.sh --cli-only --skip-sudo  # Unprivileged CLI-only install
+./install.sh --with-decky            # Also install optional Decky Loader plugin
+./install.sh --uninstall             # Clean uninstall (preserves ~/.config/deckshare keys)
+```
+
+### Manual Build
 
 ```bash
 # Build CLI + Wi-Fi helper (static musl on SteamOS)

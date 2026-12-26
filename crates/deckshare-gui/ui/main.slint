@@ -33,6 +33,14 @@ export struct DropdownOptionItem {
     swatch-right: color,
 }
 
+export struct FileBrowserItem {
+    label: string,
+    sublabel: string,
+    badge: string,
+    is-dir: bool,
+    is-firmware-dir: bool,
+}
+
 // Pages:
 // 0 = Home
 // 1 = Scanning
@@ -53,7 +61,7 @@ export component DeckShareWindow inherits Window {
     in-out property <bool> show-howto-modal: false;
     in-out property <int> home-focus: 0; // 0=接收, 1=设置, 2=玩法
     in-out property <int> settings-pane: 0; // 0=左侧分类栏, 1=右侧设置卡片
-    in-out property <int> settings-tab: 0; // 0=无线网络, 1=手柄, 2=个人资料, 3=外观与诊断
+    in-out property <int> settings-tab: 0; // 0=无线网络, 1=手柄, 2=个人资料, 3=密钥管理, 4=外观与诊断
     in-out property <int> settings-row: 0;
     in-out property <int> active-slot-idx: 0; // 0..7=P1..P8, 8=掌机
     in-out property <bool> show-stream-qam: false; // Integrated overlay drawer over live video
@@ -104,6 +112,25 @@ export component DeckShareWindow inherits Window {
     in-out property <string> helper-status-label: "已授权";
     in-out property <string> keys-status-label: "已就绪";
     in-out property <bool> keys-ready: true;
+    in-out property <bool> prod-keys-ready: false;
+    in-out property <string> prod-keys-detail: "未导入 prod.keys";
+    in-out property <bool> passphrase-ready: false;
+    in-out property <string> passphrase-detail: "未导入 passphrase.bin";
+    in-out property <bool> keys-extracting: false;
+    in-out property <string> keys-feedback-text: "";
+    in-out property <bool> keys-feedback-is-error: false;
+
+    // GameScope-native file / firmware folder picker modal
+    in-out property <bool> show-file-modal: false;
+    in-out property <string> file-modal-title: "";
+    in-out property <string> file-modal-hint: "";
+    in-out property <string> file-modal-path: "";
+    in-out property <int> file-modal-tab: 0; // 0=自动发现, 1=下载, 2=主目录, 3=外置存储
+    in-out property <bool> file-modal-allow-folder: false;
+    in-out property <[FileBrowserItem]> file-modal-items: [];
+    in-out property <int> file-modal-focus: 0;
+    in-out property <int> file-modal-total: 0;
+    in-out property <int> file-modal-cursor: 0;
 
     // Controller slot state
     in-out property <string> slot-model-label: "双 Joy-Con";
@@ -151,6 +178,15 @@ export component DeckShareWindow inherits Window {
     callback open-deadzone-dropdown();
     callback select-dropdown-option(int);
     callback open-config-dir();
+    callback open-keys-dir();
+    callback open-prod-keys-picker();
+    callback open-passphrase-picker();
+    callback open-firmware-picker();
+    callback cancel-key-extraction();
+    callback file-modal-switch-tab(int);
+    callback file-modal-activate(int);
+    callback file-modal-use-current-dir();
+    callback file-modal-open-system-picker(bool);
     callback open-name-modal();
     callback save-player-name(string);
     callback trigger-virtual-keyboard();
@@ -767,6 +803,7 @@ export component DeckShareWindow inherits Window {
                     { name: "无线网络", kind: "wifi" },
                     { name: "手柄", kind: "gamepad" },
                     { name: "个人资料", kind: "profile" },
+                    { name: "密钥管理", kind: "key" },
                     { name: "外观与诊断", kind: "system" },
                 ]: Rectangle {
                     height: 58px;
@@ -863,7 +900,11 @@ export component DeckShareWindow inherits Window {
 
             // Big SteamOS category heading (28px bold, matching real "系统")
             Text {
-                text: settings-tab == 0 ? "无线网络" : settings-tab == 1 ? "手柄" : settings-tab == 2 ? "个人资料" : "外观与诊断";
+                text: settings-tab == 0 ? "无线网络"
+                    : settings-tab == 1 ? "手柄"
+                    : settings-tab == 2 ? "个人资料"
+                    : settings-tab == 3 ? "密钥管理"
+                    : "外观与诊断";
                 color: Theme.text-primary;
                 font-size: 28px;
                 font-weight: 700;
@@ -1152,9 +1193,9 @@ export component DeckShareWindow inherits Window {
 
                 SteamSettingsCard {
                     title: "连接密钥状态";
-                    subtitle: "用于与本地 Nintendo Switch 2 建立安全连接";
+                    subtitle: "管理 prod.keys 与 passphrase.bin，或从固件包提取";
                     focused: settings-pane == 1 && settings-row == 2;
-                    activated => { settings-pane = 1; settings-row = 2; }
+                    activated => { settings-pane = 1; settings-tab = 3; settings-row = 0; }
 
                     Text {
                         text: keys-status-label;
@@ -1162,6 +1203,11 @@ export component DeckShareWindow inherits Window {
                         font-size: 16px;
                         font-weight: 700;
                         vertical-alignment: center;
+                    }
+                    SteamCardButton {
+                        width: 120px;
+                        label: "管理密钥";
+                        row-focused: settings-pane == 1 && settings-row == 2;
                     }
                 }
 
@@ -1179,8 +1225,184 @@ export component DeckShareWindow inherits Window {
                 }
             }
 
-            // TAB 3: 外观与诊断
+            // TAB 3: 密钥管理 (prod.keys / passphrase.bin / NCA & Full Firmware Extractor)
             if settings-tab == 3: VerticalLayout {
+                alignment: start;
+                spacing: 12px;
+
+                // Clean inline status overview card (zero bottom toast bubble!)
+                Rectangle {
+                    height: keys-feedback-text != "" || keys-extracting ? 124px : 96px;
+                    border-radius: 3px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.dark-mode ? #2e313a : Theme.divider;
+
+                    VerticalLayout {
+                        padding-left: 22px;
+                        padding-right: 22px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 10px;
+                        alignment: center;
+                        width: 100%;
+                        height: 100%;
+
+                        HorizontalLayout {
+                            spacing: 28px;
+                            alignment: start;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                horizontal-stretch: 1;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 10px;
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        background: prod-keys-ready ? Theme.status-ok : Theme.status-warn;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "prod.keys";
+                                        color: Theme.text-primary;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: prod-keys-detail;
+                                        color: prod-keys-ready ? Theme.status-ok : Theme.status-warn;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                horizontal-stretch: 1;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 10px;
+                                        height: 10px;
+                                        border-radius: 5px;
+                                        background: passphrase-ready ? Theme.status-ok : Theme.status-warn;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text {
+                                        text: "gameshare-passphrase.bin";
+                                        color: Theme.text-primary;
+                                        font-size: 16px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: passphrase-detail;
+                                        color: passphrase-ready ? Theme.status-ok : Theme.status-warn;
+                                        font-size: 13px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+
+                        if keys-extracting: HorizontalLayout {
+                            spacing: 10px;
+                            alignment: start;
+                            VerticalLayout {
+                                alignment: center;
+                                LoadingSpinner { spinner-size: 18px; }
+                            }
+                            Text {
+                                text: "正在扫描并解密提取 splay passphrase.bin（仅读取本地文件，不会修改原固件）……";
+                                color: Theme.accent-blue;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if !keys-extracting && keys-feedback-text != "": Text {
+                            text: keys-feedback-text;
+                            color: keys-feedback-is-error ? Theme.status-danger : Theme.status-ok;
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "导入 prod.keys";
+                    subtitle: "用于连接 Switch 2 及解密 NCA / 固件包（保存在本地 0600 私有目录）";
+                    focused: settings-pane == 1 && settings-row == 0;
+                    activated => { settings-pane = 1; settings-row = 0; root.open-prod-keys-picker(); }
+
+                    SteamCardButton {
+                        width: 176px;
+                        label: prod-keys-ready ? "重新导入 prod.keys" : "导入 prod.keys";
+                        row-focused: settings-pane == 1 && settings-row == 0;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "直接导入 passphrase.bin";
+                    subtitle: "导入已提取的 16–64 字节二进制 GameShare 密钥文件";
+                    focused: settings-pane == 1 && settings-row == 1;
+                    activated => { settings-pane = 1; settings-row = 1; root.open-passphrase-picker(); }
+
+                    SteamCardButton {
+                        width: 176px;
+                        label: passphrase-ready ? "重新导入 .bin" : "导入 .bin 文件";
+                        row-focused: settings-pane == 1 && settings-row == 1;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "从 NCA / 完整固件包提取 passphrase.bin";
+                    subtitle: "使用 prod.keys 从 splay Program NCA、main NSO 或完整固件（.zip / 文件夹）提取";
+                    focused: settings-pane == 1 && settings-row == 2;
+                    activated => {
+                        settings-pane = 1;
+                        settings-row = 2;
+                        if (keys-extracting) {
+                            root.cancel-key-extraction();
+                        } else {
+                            root.open-firmware-picker();
+                        }
+                    }
+
+                    SteamCardButton {
+                        width: 176px;
+                        label: keys-extracting ? "取消提取" : "选择 NCA / 固件";
+                        row-focused: settings-pane == 1 && settings-row == 2;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "打开密钥目录";
+                    subtitle: "在文件管理器中查看 ~/.config/deckshare/keys";
+                    focused: settings-pane == 1 && settings-row == 3;
+                    activated => { settings-pane = 1; settings-row = 3; root.open-keys-dir(); }
+
+                    SteamCardButton {
+                        width: 176px;
+                        label: "打开目录";
+                        row-focused: settings-pane == 1 && settings-row == 3;
+                    }
+                }
+            }
+
+            // TAB 4: 外观与诊断
+            if settings-tab == 4: VerticalLayout {
                 alignment: start;
                 spacing: 12px;
 
@@ -1965,6 +2187,292 @@ export component DeckShareWindow inherits Window {
     }
 
     // =========================================================================
+    // GAMESCOPE-NATIVE FILE & FIRMWARE FOLDER PICKER MODAL
+    // Full D-pad / Stick + L1/R1 + A/B/X/Y controller support (no mouse needed!)
+    // =========================================================================
+    if show-file-modal: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: #000000b8;
+
+        TouchArea { clicked => { show-file-modal = false; } }
+
+        Rectangle {
+            x: (parent.width - 900px) / 2;
+            y: (parent.height - 600px) / 2;
+            width: 900px;
+            height: 600px;
+            border-radius: 6px;
+            background: Theme.bg-modal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding-top: 22px;
+                padding-bottom: 20px;
+                padding-left: 28px;
+                padding-right: 28px;
+                spacing: 12px;
+                width: 100%;
+                height: 100%;
+
+                // Title & format hint
+                VerticalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: file-modal-title;
+                        color: Theme.text-primary;
+                        font-size: 20px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: file-modal-hint;
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                    }
+                }
+
+                // Quick-jump location tabs (L1 / R1 to switch)
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 36px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        DeckBumperPill { label: "L1"; }
+                        for loc[lidx] in ["自动发现", "下载", "主目录", "外置存储"]: Rectangle {
+                            width: 102px;
+                            height: 34px;
+                            border-radius: 3px;
+                            background: file-modal-tab == lidx ? Theme.focus-bg : Theme.bg-card;
+                            border-width: file-modal-tab == lidx ? 0px : 1px;
+                            border-color: Theme.divider;
+                            TouchArea { clicked => { root.file-modal-switch-tab(lidx); } }
+                            Text {
+                                text: loc;
+                                color: file-modal-tab == lidx ? Theme.text-inverse : Theme.text-body;
+                                font-size: 14px;
+                                font-weight: file-modal-tab == lidx ? 700 : 500;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                width: 100%;
+                                height: 100%;
+                            }
+                        }
+                        DeckBumperPill { label: "R1"; }
+                    }
+
+                    Text {
+                        text: file-modal-total > 0
+                            ? ((file-modal-cursor + 1) + " / " + file-modal-total)
+                            : "0 项";
+                        color: Theme.text-secondary;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Current directory breadcrumb bar
+                Rectangle {
+                    height: 32px;
+                    border-radius: 3px;
+                    background: Theme.dark-mode ? #15171e : #e5e7eb;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        width: 100%;
+                        height: 100%;
+                        Text {
+                            text: file-modal-path;
+                            color: Theme.text-body;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Scrollable paged file & directory list (up to 7 visible items)
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 4px;
+                    background: Theme.dark-mode ? #181a21 : #f3f4f6;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+
+                    if file-modal-items.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        padding: 28px;
+                        width: 100%;
+                        height: 100%;
+                        Text {
+                            text: file-modal-tab == 0
+                                ? "暂未在常见目录中发现匹配文件"
+                                : "当前文件夹中没有匹配的文件或子目录";
+                            color: Theme.text-primary;
+                            font-size: 16px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "请按 R1 切换至「下载 / 主目录 / 外置存储」手动浏览，或按 Y 呼出系统文件选择器。";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    if file-modal-items.length > 0: VerticalLayout {
+                        padding: 8px;
+                        spacing: 4px;
+                        alignment: start;
+                        width: 100%;
+                        height: 100%;
+
+                        for item[iidx] in file-modal-items: Rectangle {
+                            height: 46px;
+                            border-radius: 3px;
+                            background: file-modal-focus == iidx ? Theme.focus-bg : transparent;
+
+                            TouchArea {
+                                clicked => {
+                                    file-modal-focus = iidx;
+                                    root.file-modal-activate(iidx);
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 14px;
+                                spacing: 12px;
+                                alignment: space-between;
+                                width: 100%;
+                                height: 100%;
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    alignment: start;
+
+                                    // Clean type badge pill
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 50px;
+                                            height: 24px;
+                                            border-radius: 3px;
+                                            background: file-modal-focus == iidx
+                                                ? #0e141b
+                                                : (item.is-firmware-dir || item.badge == "ZIP" || item.badge == "NCA"
+                                                    ? #1a9fff33
+                                                    : Theme.bg-control);
+                                            Text {
+                                                text: item.badge;
+                                                color: file-modal-focus == iidx
+                                                    ? #ffffff
+                                                    : (item.is-firmware-dir || item.badge == "ZIP" || item.badge == "NCA"
+                                                        ? Theme.accent-blue
+                                                        : Theme.text-body);
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                width: 100%;
+                                                height: 100%;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        spacing: 1px;
+                                        Text {
+                                            text: item.label;
+                                            color: file-modal-focus == iidx ? Theme.text-inverse : Theme.text-primary;
+                                            font-size: 15px;
+                                            font-weight: file-modal-focus == iidx ? 700 : 500;
+                                            overflow: elide;
+                                        }
+                                        if item.sublabel != "": Text {
+                                            text: item.sublabel;
+                                            color: file-modal-focus == iidx ? Theme.text-inverse-sub : Theme.text-secondary;
+                                            font-size: 12px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: item.is-dir ? "›" : "选择";
+                                    color: file-modal-focus == iidx ? Theme.text-inverse-sub : Theme.text-secondary;
+                                    font-size: item.is-dir ? 19px : 13px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom action row
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 10px;
+                    height: 44px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        if file-modal-allow-folder && file-modal-tab != 0: SteamFlatButton {
+                            width: 196px;
+                            height: 42px;
+                            label: "X · 提取当前文件夹";
+                            focused: false;
+                            clicked => { root.file-modal-use-current-dir(); }
+                        }
+                        SteamFlatButton {
+                            width: 174px;
+                            height: 42px;
+                            label: "Y · 系统选文件";
+                            focused: false;
+                            clicked => { root.file-modal-open-system-picker(false); }
+                        }
+                        if file-modal-allow-folder: SteamFlatButton {
+                            width: 164px;
+                            height: 42px;
+                            label: "系统选文件夹";
+                            focused: false;
+                            clicked => { root.file-modal-open-system-picker(true); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: center;
+                        Text {
+                            text: "↑/↓ 移动 · A 选择/进入";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        SteamFlatButton {
+                            width: 102px;
+                            height: 42px;
+                            label: "B · 取消";
+                            focused: false;
+                            clicked => { show-file-modal = false; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
     // FOOTER BAR (60px on Settings pixel-matched to real SteamOS #121317!)
     // =========================================================================
     if page != 5: Rectangle {
@@ -2010,6 +2518,7 @@ export component DeckShareWindow inherits Window {
                     if page == 2: DeckLetterGlyph { key-label: "Y"; text: "搜索其他"; }
                     if page == 4 && settings-pane == 1 && settings-tab == 0: DeckLetterGlyph { key-label: "Y"; text: "重新检测"; }
                     if page == 4 && settings-pane == 1 && settings-tab == 2: DeckLetterGlyph { key-label: "X"; text: "打开配置目录"; }
+                    if page == 4 && settings-pane == 1 && settings-tab == 3: DeckLetterGlyph { key-label: "X"; text: "打开密钥目录"; }
                     if page == 0 || page == 2 || page == 4 || page == 6: DeckLetterGlyph { key-label: "A"; text: page == 2 ? "接收" : "选择"; }
                     DeckLetterGlyph { key-label: "B"; text: page == 3 ? "退出房间" : (page == 4 && settings-pane == 1 ? "返回分类" : "返回"); }
                 }
