@@ -380,6 +380,10 @@ run_cmd mkdir -p "$PREFIX/bin" "$PREFIX/assets" "$PREFIX/python" "$BIN_DIR"
 run_cmd install -m 0755 "$CLI_SRC" "$PREFIX/bin/deckshare"
 run_cmd install -m 0755 "$HELPER_SRC" "$PREFIX/bin/deckshare-wifi-helper"
 run_cmd install -m 0644 "$ROOT/python/ldn_backend.py" "$PREFIX/python/ldn_backend.py"
+if [[ -d "$ROOT/python/vendor" ]]; then
+  run_cmd rm -rf "$PREFIX/python/vendor"
+  run_cmd cp -r "$ROOT/python/vendor" "$PREFIX/python/vendor"
+fi
 if [[ -f "$ROOT/assets/deckshare-icon.svg" || "$DRY_RUN" -eq 1 ]]; then
   run_cmd install -m 0644 "$ROOT/assets/deckshare-icon.svg" "$PREFIX/assets/deckshare-icon.svg"
 fi

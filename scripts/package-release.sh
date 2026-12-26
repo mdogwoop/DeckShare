@@ -66,6 +66,27 @@ install -m 0755 "$HELPER_BIN" "$DEST/bin/deckshare-wifi-helper"
 install -m 0755 "$GUI_BIN" "$DEST/bin/deckshare-gui"
 
 install -m 0644 "$ROOT/python/ldn_backend.py" "$DEST/python/ldn_backend.py"
+
+# Bundle open-source Python LDN runtime (ldn + trio/pycryptodome/netlink) when available
+# so SteamOS users do not need pip or internet Python installs after extracting the release.
+copy_py_tree() {
+  local src="$1"
+  local dst="$2"
+  mkdir -p "$dst"
+  (cd "$src" && tar --exclude='__pycache__' --exclude='*.pyc' -cf - .) | tar -C "$dst" -xf -
+}
+
+if [[ -d "$ROOT/python/vendor/ldn" && -d "$ROOT/python/vendor/deps" ]]; then
+  copy_py_tree "$ROOT/python/vendor/ldn" "$DEST/python/vendor/ldn"
+  copy_py_tree "$ROOT/python/vendor/deps" "$DEST/python/vendor/deps"
+elif [[ -d "$ROOT/../Deck-Receiver/build/ldn/ldn-0.0.22/ldn" && -d "$ROOT/../Deck-Receiver/build/ldn/deps" ]]; then
+  copy_py_tree "$ROOT/../Deck-Receiver/build/ldn/ldn-0.0.22/ldn" "$DEST/python/vendor/ldn"
+  copy_py_tree "$ROOT/../Deck-Receiver/build/ldn/deps" "$DEST/python/vendor/deps"
+elif [[ -d "/var/lib/deckshare/libexec/python/vendor/ldn" && -d "/var/lib/deckshare/libexec/python/vendor/deps" ]]; then
+  copy_py_tree "/var/lib/deckshare/libexec/python/vendor/ldn" "$DEST/python/vendor/ldn"
+  copy_py_tree "/var/lib/deckshare/libexec/python/vendor/deps" "$DEST/python/vendor/deps"
+fi
+
 install -m 0644 "$ROOT/assets/deckshare-icon.svg" "$DEST/assets/deckshare-icon.svg"
 install -m 0755 "$ROOT/scripts/add-to-steam.py" "$DEST/scripts/add-to-steam.py"
 install -m 0755 "$ROOT/scripts/install-decky-plugin.sh" "$DEST/scripts/install-decky-plugin.sh"
