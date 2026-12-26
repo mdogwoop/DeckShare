@@ -136,9 +136,21 @@ impl AppPaths {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TransportMode {
+    /// Local Linux / Steam Deck Wi-Fi adapter (uses one-time root Wi-Fi helper).
+    #[default]
+    Wifi,
+    /// Reserved ESP32 wireless bridge mode (no root privileges required).
+    Esp32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    pub setup_completed: bool,
+    pub transport_mode: TransportMode,
     pub default_interface: Option<String>,
     pub allow_no_ethernet: bool,
     pub profile: ProfileConfig,
@@ -152,6 +164,8 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            setup_completed: false,
+            transport_mode: TransportMode::Wifi,
             default_interface: None,
             allow_no_ethernet: false,
             profile: ProfileConfig::default(),
@@ -550,6 +564,8 @@ mod tests {
         let paths = temp_paths("rt");
         paths.ensure_initialized().unwrap();
         let mut cfg = AppConfig::default();
+        cfg.setup_completed = true;
+        cfg.transport_mode = TransportMode::Esp32;
         cfg.default_interface = Some("wlp4s0".into());
         cfg.profile.display_name = "SteamDeck".into();
         cfg.video.width = 1280;
@@ -557,6 +573,8 @@ mod tests {
         cfg.save(&paths).unwrap();
 
         let loaded = AppConfig::load(&paths).unwrap();
+        assert!(loaded.setup_completed);
+        assert_eq!(loaded.transport_mode, TransportMode::Esp32);
         assert_eq!(loaded.default_interface.as_deref(), Some("wlp4s0"));
         assert_eq!(loaded.profile.display_name, "SteamDeck");
         assert_eq!((loaded.video.width, loaded.video.height), (1280, 720));

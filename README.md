@@ -10,44 +10,23 @@
 
 ## Quick Start
 
-### 1. One-Command Prebuilt Install (Recommended for Steam Deck — No Rust Needed!)
+### 1. Download & Run AppImage (Steam Deck & Linux)
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/mdogwoop/DeckShare/main/install.sh | bash
-```
+1. Download **`DeckShare-<version>-x86_64.AppImage`** from [GitHub Releases](https://github.com/mdogwoop/DeckShare/releases).
+2. Switch Steam Deck to **Desktop Mode** (`STEAM → Power → Switch to Desktop`), make the file executable (`Properties → Permissions → Is Executable`, or `chmod +x DeckShare-*.AppImage`), and **double-click** to launch.
+3. Follow the built-in **4-step First-Run Setup Wizard**:
+   - **Step 1 — Connection Mode**: Choose your built-in / compatible Linux Wi-Fi adapter (authorizes the one-time Wi-Fi helper via SteamOS's graphical password prompt `pkexec`, never touching read-only `/usr`), **or** choose the reserved **ESP32 bridge mode** (requires **no root privileges**).
+   - **Step 2 — Keys**: Use the native desktop file/folder picker to import `prod.keys` and either import `passphrase.bin` directly or extract it from an splay `.nca` / `main` NSO / full Switch firmware (`.zip` or folder).
+   - **Step 3 — Profile**: Import your real Steam avatar & nickname from any locally logged-in Steam account (supports multi-account selection), or set a custom nickname & avatar image.
+   - **Step 4 — Steam Integration**: Choose whether to add `DeckShare.AppImage` automatically as a Non-Steam Game so you can launch it directly in **Steam Gaming Mode (Gamescope)**.
 
-Or download a prebuilt archive from [GitHub Releases](https://github.com/mdogwoop/DeckShare/releases) and run `./install.sh` inside the extracted folder.
+> Tip: You can also invoke the embedded CLI directly from the AppImage at any time:
+> ```bash
+> ./DeckShare-v0.1.0-alpha.2-x86_64.AppImage --cli doctor
+> ./DeckShare-v0.1.0-alpha.2-x86_64.AppImage --cli iface list
+> ```
 
-To install a specific pre-release version or build directly from source:
-
-```bash
-# Install a specific release tag from GitHub Releases
-curl -fsSL https://raw.githubusercontent.com/mdogwoop/DeckShare/main/install.sh | bash -s -- --version v0.1.0-alpha.1
-
-# Build and install from a local git clone
-git clone https://github.com/mdogwoop/DeckShare.git
-cd DeckShare
-./install.sh --from-source
-```
-
-`install.sh` automatically:
-1. Downloads and SHA-256 verifies the prebuilt `deckshare`, `deckshare-wifi-helper`, and `deckshare-gui` binaries (or builds them from source with `--from-source`).
-2. Installs user binaries into `~/.local/share/deckshare` and symlinks `~/.local/bin/{deckshare,deckshare-gui}` (never touches SteamOS's read-only `/usr`).
-3. Initializes `~/.config/deckshare` (`0700`) and runs the one-time passwordless Wi-Fi helper setup (`sudo deckshare setup install`).
-4. Registers **DeckShare** as a Non-Steam Game in Steam Gaming Mode and writes a `.desktop` entry.
-
-Useful installer flags:
-```bash
-./install.sh --help                  # Show all options
-./install.sh --from-release          # Download latest GitHub Release (falls back to prerelease)
-./install.sh --version v0.1.0-alpha.1 # Install a specific GitHub Release tag
-./install.sh --dry-run               # Preview actions without modifying files
-./install.sh --cli-only --skip-sudo  # Unprivileged CLI-only install
-./install.sh --with-decky            # Also install optional Decky Loader plugin
-./install.sh --uninstall             # Clean uninstall (preserves ~/.config/deckshare keys)
-```
-
-### Manual Build
+### Build From Source & Package AppImage
 
 ```bash
 # Build CLI + Wi-Fi helper (static musl on SteamOS)
@@ -55,6 +34,9 @@ Useful installer flags:
 
 # Build Slint SteamOS Big Picture GUI (glibc dynamic build, no gcc/pkg-config required)
 ./scripts/build-gui.sh build --release
+
+# Package a self-contained x86_64 AppImage + SHA-256
+./scripts/build-appimage.sh v0.1.0-alpha.2
 ```
 
 Binaries:

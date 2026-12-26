@@ -18,10 +18,11 @@ import {
     LoadingSpinner,
 } from "components.slint";
 
-export struct AvatarChoiceItem {
-    label: string,
+export struct SteamAccountItem {
+    persona-name: string,
     sublabel: string,
-    preview: image,
+    avatar: image,
+    most-recent: bool,
 }
 
 export struct DropdownOptionItem {
@@ -33,14 +34,6 @@ export struct DropdownOptionItem {
     swatch-right: color,
 }
 
-export struct FileBrowserItem {
-    label: string,
-    sublabel: string,
-    badge: string,
-    is-dir: bool,
-    is-firmware-dir: bool,
-}
-
 // Pages:
 // 0 = Home
 // 1 = Scanning
@@ -49,6 +42,8 @@ export struct FileBrowserItem {
 // 4 = Settings (authentic SteamOS Gaming Mode two-column card layout)
 // 5 = In-Stream Quick Menu (non-Decky fallback / background session controller)
 // 6 = Scan Timeout / Not Found ("未能找到游戏分享")
+// 7 = Gamescope First-Run Gate (prompts user to open in Desktop Mode)
+// 8 = Desktop Mode 4-Step First-Run Onboarding Wizard
 export component DeckShareWindow inherits Window {
     title: "DeckShare";
     preferred-width: 1280px;
@@ -94,14 +89,28 @@ export component DeckShareWindow inherits Window {
     in-out property <bool> p3-present: false;
     in-out property <bool> p4-present: false;
 
-    // Profile editor modals
+    // Runtime environment & onboarding state
+    in-out property <bool> is-gamescope: false;
+    in-out property <int> wizard-step: 0; // 0=连接方式, 1=导入密钥, 2=个人资料, 3=添加到Steam
+    in-out property <int> transport-mode: 0; // 0=无线网卡直连, 1=ESP32桥接(预留免root)
+    in-out property <bool> helper-ready: false;
+    in-out property <bool> helper-installing: false;
+    in-out property <string> helper-feedback-text: "";
+    in-out property <bool> helper-feedback-is-error: false;
+    in-out property <string> steam-shortcut-feedback: "";
+    in-out property <bool> steam-shortcut-is-error: false;
+    in-out property <string> app-executable-hint: "DeckShare.AppImage";
+
+    // Profile editor modals (Steam multi-account + custom image, zero presets/folder scans)
     in-out property <bool> show-name-modal: false;
     in-out property <string> draft-player-name: "";
     in-out property <string> name-modal-error: "";
     in-out property <int> name-modal-focus: 3; // 0=呼出键盘, 1=使用 Steam 昵称, 2=取消, 3=保存昵称
-    in-out property <bool> show-avatar-modal: false;
-    in-out property <[AvatarChoiceItem]> avatar-choices: [];
-    in-out property <int> avatar-picker-focus: 0; // 0..7=grid, 8=文件管理器, 9=恢复默认, 10=关闭
+    in-out property <bool> show-steam-profile-modal: false;
+    in-out property <[SteamAccountItem]> steam-accounts: [];
+    in-out property <int> steam-account-focus: 0;
+    in-out property <string> profile-feedback-text: "";
+    in-out property <bool> profile-feedback-is-error: false;
 
     in-out property <string> p1-model-label: "双 Joy-Con";
     in-out property <string> selected-adapter-label: "内置无线网卡（空闲）";
@@ -119,18 +128,6 @@ export component DeckShareWindow inherits Window {
     in-out property <bool> keys-extracting: false;
     in-out property <string> keys-feedback-text: "";
     in-out property <bool> keys-feedback-is-error: false;
-
-    // GameScope-native file / firmware folder picker modal
-    in-out property <bool> show-file-modal: false;
-    in-out property <string> file-modal-title: "";
-    in-out property <string> file-modal-hint: "";
-    in-out property <string> file-modal-path: "";
-    in-out property <int> file-modal-tab: 0; // 0=自动发现, 1=下载, 2=主目录, 3=外置存储
-    in-out property <bool> file-modal-allow-folder: false;
-    in-out property <[FileBrowserItem]> file-modal-items: [];
-    in-out property <int> file-modal-focus: 0;
-    in-out property <int> file-modal-total: 0;
-    in-out property <int> file-modal-cursor: 0;
 
     // Controller slot state
     in-out property <string> slot-model-label: "双 Joy-Con";
@@ -179,21 +176,23 @@ export component DeckShareWindow inherits Window {
     callback select-dropdown-option(int);
     callback open-config-dir();
     callback open-keys-dir();
-    callback open-prod-keys-picker();
-    callback open-passphrase-picker();
-    callback open-firmware-picker();
+    callback set-transport-mode(int);
+    callback install-wifi-helper();
+    callback import-prod-keys-dialog();
+    callback import-passphrase-dialog();
+    callback extract-firmware-file-dialog();
+    callback extract-firmware-dir-dialog();
     callback cancel-key-extraction();
-    callback file-modal-switch-tab(int);
-    callback file-modal-activate(int);
-    callback file-modal-use-current-dir();
-    callback file-modal-open-system-picker(bool);
+    callback register-steam-shortcut();
+    callback finish-onboarding(bool);
+    callback restart-onboarding();
+    callback quit-app();
     callback open-name-modal();
     callback save-player-name(string);
     callback trigger-virtual-keyboard();
     callback apply-steam-persona-name();
-    callback open-avatar-modal();
-    callback select-avatar-candidate(int);
-    callback sync-steam-avatar();
+    callback open-steam-profile-modal();
+    callback select-steam-account(int);
     callback pick-avatar-file();
     callback reset-default-avatar();
     callback toggle-theme();
@@ -228,6 +227,9 @@ export component DeckShareWindow inherits Window {
                 }
                 return reject;
             }
+            if (page == 8 && wizard-step == 2) {
+                return reject;
+            }
             if (event.text == Key.UpArrow) { root.navigate-up(); return accept; }
             if (event.text == Key.DownArrow) { root.navigate-down(); return accept; }
             if (event.text == Key.LeftArrow) { root.navigate-left(); return accept; }
@@ -244,9 +246,9 @@ export component DeckShareWindow inherits Window {
     }
 
     // =========================================================================
-    // TOP BAR (Pages 0, 1, 2, 3 — every item strictly vertically centered!)
+    // TOP BAR (Pages 0, 1, 2, 3, 6 — every item strictly vertically centered!)
     // =========================================================================
-    if page != 4 && page != 5: Rectangle {
+    if page != 4 && page != 5 && page != 7 && page != 8: Rectangle {
         x: 0px;
         y: 0px;
         width: 100%;
@@ -970,17 +972,24 @@ export component DeckShareWindow inherits Window {
                 }
 
                 SteamSettingsCard {
-                    title: "无线权限状态";
-                    subtitle: "完成一次免密授权后，启动游戏分享无需再次输入密码";
+                    title: "无线权限与连接方式";
+                    subtitle: transport-mode == 1
+                        ? "当前为 ESP32 桥接预留模式（无需 root 权限）；可随时切回无线网卡直连"
+                        : (helper-feedback-text != "" ? helper-feedback-text : "在桌面模式下通过系统密码弹窗完成一次免密授权，后续游戏模式无需再输密码");
                     focused: settings-pane == 1 && settings-row == 4;
-                    activated => { settings-pane = 1; settings-row = 4; }
+                    activated => { settings-pane = 1; settings-row = 4; root.install-wifi-helper(); }
 
                     Text {
-                        text: helper-status-label;
-                        color: helper-status-label == "已授权" ? Theme.status-ok : (settings-pane == 1 && settings-row == 4 ? Theme.text-inverse-sub : Theme.text-secondary);
-                        font-size: 16px;
-                        font-weight: 600;
+                        text: transport-mode == 1 ? "ESP32（免 Root）" : helper-status-label;
+                        color: (transport-mode == 1 || helper-ready) ? Theme.status-ok : Theme.status-warn;
+                        font-size: 15px;
+                        font-weight: 700;
                         vertical-alignment: center;
+                    }
+                    if transport-mode == 0: SteamCardButton {
+                        width: 156px;
+                        label: helper-installing ? "正在授权…" : (helper-ready ? "重新授权" : "GUI 授权安装");
+                        row-focused: settings-pane == 1 && settings-row == 4;
                     }
                 }
             }
@@ -1179,14 +1188,16 @@ export component DeckShareWindow inherits Window {
                 }
 
                 SteamSettingsCard {
-                    title: "更换头像";
-                    subtitle: "支持 Steam 账号头像、内置预设或本机图片（PNG / JPG / WebP）";
+                    title: "更换头像 / 导入 Steam 资料";
+                    subtitle: profile-feedback-text != ""
+                        ? profile-feedback-text
+                        : "从本机已登录 Steam 账号一键导入头像与昵称，或在桌面模式选择自定义图片";
                     focused: settings-pane == 1 && settings-row == 1;
-                    activated => { settings-pane = 1; settings-row = 1; root.open-avatar-modal(); }
+                    activated => { settings-pane = 1; settings-row = 1; root.open-steam-profile-modal(); }
 
                     SteamCardButton {
-                        width: 160px;
-                        label: "选择头像";
+                        width: 168px;
+                        label: "管理头像与账号";
                         row-focused: settings-pane == 1 && settings-row == 1;
                     }
                 }
@@ -1342,9 +1353,11 @@ export component DeckShareWindow inherits Window {
 
                 SteamSettingsCard {
                     title: "导入 prod.keys";
-                    subtitle: "用于连接 Switch 2 及解密 NCA / 固件包（保存在本地 0600 私有目录）";
+                    subtitle: is-gamescope
+                        ? "导入密钥需在桌面模式下使用系统文件选择器进行"
+                        : "通过系统文件选择器导入 Switch prod.keys（0600 私有保存）";
                     focused: settings-pane == 1 && settings-row == 0;
-                    activated => { settings-pane = 1; settings-row = 0; root.open-prod-keys-picker(); }
+                    activated => { settings-pane = 1; settings-row = 0; root.import-prod-keys-dialog(); }
 
                     SteamCardButton {
                         width: 176px;
@@ -1355,9 +1368,11 @@ export component DeckShareWindow inherits Window {
 
                 SteamSettingsCard {
                     title: "直接导入 passphrase.bin";
-                    subtitle: "导入已提取的 16–64 字节二进制 GameShare 密钥文件";
+                    subtitle: is-gamescope
+                        ? "导入密钥需在桌面模式下使用系统文件选择器进行"
+                        : "通过系统文件选择器直接导入 16–64 字节二进制 passphrase.bin";
                     focused: settings-pane == 1 && settings-row == 1;
-                    activated => { settings-pane = 1; settings-row = 1; root.open-passphrase-picker(); }
+                    activated => { settings-pane = 1; settings-row = 1; root.import-passphrase-dialog(); }
 
                     SteamCardButton {
                         width: 176px;
@@ -1368,7 +1383,7 @@ export component DeckShareWindow inherits Window {
 
                 SteamSettingsCard {
                     title: "从 NCA / 完整固件包提取 passphrase.bin";
-                    subtitle: "使用 prod.keys 从 splay Program NCA、main NSO 或完整固件（.zip / 文件夹）提取";
+                    subtitle: "使用 prod.keys 从 splay NCA、main NSO、固件 .zip 或完整固件文件夹提取";
                     focused: settings-pane == 1 && settings-row == 2;
                     activated => {
                         settings-pane = 1;
@@ -1376,14 +1391,48 @@ export component DeckShareWindow inherits Window {
                         if (keys-extracting) {
                             root.cancel-key-extraction();
                         } else {
-                            root.open-firmware-picker();
+                            root.extract-firmware-file-dialog();
                         }
                     }
 
-                    SteamCardButton {
-                        width: 176px;
-                        label: keys-extracting ? "取消提取" : "选择 NCA / 固件";
+                    if keys-extracting: SteamCardButton {
+                        width: 160px;
+                        label: "取消提取";
                         row-focused: settings-pane == 1 && settings-row == 2;
+                    }
+                    if !keys-extracting: Rectangle {
+                        width: 152px;
+                        height: 44px;
+                        border-radius: 3px;
+                        background: (settings-pane == 1 && settings-row == 2) ? Theme.text-inverse : Theme.bg-control;
+                        TouchArea { clicked => { settings-pane = 1; settings-row = 2; root.extract-firmware-file-dialog(); } }
+                        Text {
+                            text: "选文件 (.zip/.nca)";
+                            color: #ffffff;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: 100%;
+                            height: 100%;
+                        }
+                    }
+                    if !keys-extracting: Rectangle {
+                        width: 138px;
+                        height: 44px;
+                        border-radius: 3px;
+                        background: (settings-pane == 1 && settings-row == 2) ? #374151 : Theme.bg-control;
+                        TouchArea { clicked => { settings-pane = 1; settings-row = 2; root.extract-firmware-dir-dialog(); } }
+                        Text {
+                            text: "选固件文件夹";
+                            color: #ffffff;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: 100%;
+                            height: 100%;
+                        }
                     }
                 }
 
@@ -1420,32 +1469,45 @@ export component DeckShareWindow inherits Window {
                 }
 
                 SteamSettingsCard {
-                    title: "Steam 侧边栏快捷菜单（Decky 插件）";
-                    subtitle: decky-plugin-installed ? "已安装，串流中按 ••• 键即可呼出快捷控制" :
-                              decky-installed ? "检测到本机已安装 Decky，可安装侧边栏插件" :
-                              "未检测到 Decky，串流中按 L1 + R1 + 三横杠 呼出内嵌快捷菜单";
+                    title: "添加到 Steam 非 Steam 应用";
+                    subtitle: steam-shortcut-feedback != ""
+                        ? steam-shortcut-feedback
+                        : "将当前 DeckShare AppImage 添加到 Steam 游戏库以便在游戏模式直接启动";
                     focused: settings-pane == 1 && settings-row == 1;
-                    activated => { settings-pane = 1; settings-row = 1; if (decky-installed && !decky-plugin-installed) { root.install-decky-plugin(); } }
+                    activated => { settings-pane = 1; settings-row = 1; root.register-steam-shortcut(); }
 
-                    Text {
-                        text: decky-plugin-installed ? "已启用" : decky-installed ? "安装插件" : "使用内嵌菜单";
-                        color: decky-plugin-installed ? Theme.status-ok : Theme.accent-blue;
-                        font-size: 15px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    SteamCardButton {
+                        width: 180px;
+                        label: "添加到 Steam";
+                        row-focused: settings-pane == 1 && settings-row == 1;
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "重新运行首次配置向导";
+                    subtitle: is-gamescope
+                        ? "需在桌面模式下重新打开 DeckShare 以运行完整配置向导"
+                        : "重新配置网卡 / ESP32、密钥、Steam 账号资料与 Steam 快捷方式";
+                    focused: settings-pane == 1 && settings-row == 2;
+                    activated => { settings-pane = 1; settings-row = 2; root.restart-onboarding(); }
+
+                    SteamCardButton {
+                        width: 180px;
+                        label: "打开配置向导";
+                        row-focused: settings-pane == 1 && settings-row == 2;
                     }
                 }
 
                 SteamSettingsCard {
                     title: "预览串流内嵌快捷菜单";
                     subtitle: "查看叠加在游戏画面之上的同窗口快捷抽屉";
-                    focused: settings-pane == 1 && settings-row == 2;
-                    activated => { settings-pane = 1; settings-row = 2; page = 5; show-stream-qam = true; qam-focus = 0; }
+                    focused: settings-pane == 1 && settings-row == 3;
+                    activated => { settings-pane = 1; settings-row = 3; page = 5; show-stream-qam = true; qam-focus = 0; }
 
                     SteamCardButton {
                         width: 180px;
                         label: "打开预览";
-                        row-focused: settings-pane == 1 && settings-row == 2;
+                        row-focused: settings-pane == 1 && settings-row == 3;
                     }
                 }
             }
@@ -1603,6 +1665,781 @@ export component DeckShareWindow inherits Window {
                         padding-left: 16px; alignment: center; spacing: 2px; height: 100%;
                         Text { text: "退出游戏分享"; color: qam-focus == 4 ? #dc2626 : #f87171; font-size: 15px; font-weight: 700; }
                         Text { text: "断开连接并恢复 Wi-Fi"; color: qam-focus == 4 ? #4b5563 : #8b929a; font-size: 12px; }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 7: GAMESCOPE FIRST-RUN GATE (Prompts user to open in Desktop Mode)
+    // =========================================================================
+    if page == 7: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: Theme.bg-canvas;
+
+        Rectangle {
+            x: (parent.width - 780px) / 2;
+            y: (parent.height - 480px) / 2;
+            width: 780px;
+            height: 480px;
+            border-radius: 8px;
+            background: Theme.bg-modal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: 40px;
+                spacing: 22px;
+                alignment: center;
+                width: 100%;
+                height: 100%;
+
+                Text {
+                    text: "请在桌面模式下完成首次配置";
+                    color: Theme.text-primary;
+                    font-size: 28px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "检测到当前处于 Steam 游戏模式（Gamescope）。首次配置需要使用系统图形弹窗安装无线网卡权限（或选择免 Root 的 ESP32 模式）、通过系统文件管理器导入密钥以及设置个人资料。";
+                    color: Theme.text-body;
+                    font-size: 16px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    border-radius: 6px;
+                    background: Theme.dark-mode ? #181a21 : #f3f4f6;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+                    height: 154px;
+
+                    VerticalLayout {
+                        padding: 22px;
+                        spacing: 12px;
+                        alignment: center;
+                        width: 100%;
+                        height: 100%;
+
+                        Text { text: "1. 按 STEAM 键 → 电源 → 切换到桌面（Desktop Mode）"; color: Theme.text-primary; font-size: 16px; font-weight: 600; }
+                        Text { text: "2. 在桌面模式下双击运行 DeckShare.AppImage 完成 4 步初始化向导"; color: Theme.text-primary; font-size: 16px; font-weight: 600; }
+                        Text { text: "3. 向导完成后可自动添加到 Steam，再切回游戏模式即可直接开玩"; color: Theme.text-secondary; font-size: 15px; }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 16px;
+                    SteamFlatButton {
+                        width: 260px;
+                        height: 52px;
+                        label: "退出 DeckShare";
+                        focused: true;
+                        clicked => { root.quit-app(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PAGE 8: DESKTOP MODE 4-STEP FIRST-RUN ONBOARDING WIZARD
+    // Step 0: 连接方式 & GUI 网卡守护授权 (预留 ESP32 免 Root)
+    // Step 1: 导入 / 提取密钥 (桌面原生文件/文件夹选择器)
+    // Step 2: 个人资料 (Steam 多账号头像昵称导入 + 自定义)
+    // Step 3: 询问是否添加到 Steam 非 Steam 应用
+    // =========================================================================
+    if page == 8: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: Theme.bg-panel;
+
+        VerticalLayout {
+            padding-top: 28px;
+            padding-bottom: 26px;
+            padding-left: 56px;
+            padding-right: 56px;
+            spacing: 18px;
+            width: 100%;
+            height: 100%;
+
+            // Wizard Header + Step Progress Indicators
+            HorizontalLayout {
+                height: 44px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
+                    Text {
+                        text: "DeckShare 首次配置";
+                        color: Theme.text-primary;
+                        font-size: 24px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 86px;
+                            height: 26px;
+                            border-radius: 13px;
+                            background: #1a9fff28;
+                            Text {
+                                text: "桌面模式";
+                                color: Theme.accent-blue;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                width: 100%;
+                                height: 100%;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    for step-label[sidx] in ["1. 连接方式", "2. 导入密钥", "3. 个人资料", "4. Steam 集成"]: Rectangle {
+                        width: 124px;
+                        height: 32px;
+                        border-radius: 4px;
+                        background: wizard-step == sidx
+                            ? Theme.focus-bg
+                            : (wizard-step > sidx ? #1a9fff30 : Theme.bg-card);
+                        border-width: wizard-step == sidx ? 0px : 1px;
+                        border-color: Theme.divider;
+                        TouchArea { clicked => { wizard-step = sidx; } }
+                        Text {
+                            text: step-label;
+                            color: wizard-step == sidx
+                                ? Theme.text-inverse
+                                : (wizard-step > sidx ? Theme.accent-blue : Theme.text-secondary);
+                            font-size: 13px;
+                            font-weight: wizard-step == sidx ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            width: 100%;
+                            height: 100%;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // -----------------------------------------------------------------
+            // WIZARD STEP 0: 连接方式与网卡权限（兼容网卡 GUI 授权 / ESP32 免 Root）
+            // -----------------------------------------------------------------
+            if wizard-step == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 16px;
+                alignment: start;
+
+                Text {
+                    text: "选择与 Nintendo Switch 2 的本地无线连接方式";
+                    color: Theme.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                HorizontalLayout {
+                    spacing: 18px;
+                    height: 176px;
+
+                    // Option A: Built-in / compatible Wi-Fi adapter (needs one-time root helper)
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        background: Theme.bg-card;
+                        border-width: transport-mode == 0 ? 2.5px : 1px;
+                        border-color: transport-mode == 0 ? Theme.accent-blue : Theme.divider;
+                        TouchArea { clicked => { root.set-transport-mode(0); } }
+
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 10px;
+                            alignment: start;
+                            width: 100%;
+                            height: 100%;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "本机 / 外接兼容无线网卡"; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
+                                Rectangle {
+                                    width: 72px;
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: transport-mode == 0 ? Theme.accent-blue : Theme.bg-control;
+                                    Text {
+                                        text: transport-mode == 0 ? "已选择" : "选择";
+                                        color: #ffffff;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: 100%;
+                                        height: 100%;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "使用 Steam Deck 内置网卡或兼容 LDN 的 USB/PCIe 无线网卡直连 Switch 2。";
+                                color: Theme.text-body;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "需要通过系统弹窗输入一次管理员密码以安装无线守护程序（之后无需再输密码，不修改 SteamOS 只读系统区）。";
+                                color: Theme.text-secondary;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Option B: ESP32 wireless bridge (reserved, ZERO root needed!)
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 6px;
+                        background: Theme.bg-card;
+                        border-width: transport-mode == 1 ? 2.5px : 1px;
+                        border-color: transport-mode == 1 ? Theme.status-ok : Theme.divider;
+                        TouchArea { clicked => { root.set-transport-mode(1); } }
+
+                        VerticalLayout {
+                            padding: 22px;
+                            spacing: 10px;
+                            alignment: start;
+                            width: 100%;
+                            height: 100%;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text { text: "ESP32 无线桥接（预留模式）"; color: Theme.text-primary; font-size: 18px; font-weight: 700; }
+                                Rectangle {
+                                    width: 82px;
+                                    height: 24px;
+                                    border-radius: 12px;
+                                    background: transport-mode == 1 ? Theme.status-ok : #59bf4028;
+                                    Text {
+                                        text: transport-mode == 1 ? "已选择" : "免 Root";
+                                        color: transport-mode == 1 ? #0e141b : Theme.status-ok;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                        width: 100%;
+                                        height: 100%;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "通过外接 ESP32-C5 / FX2LP 硬件桥接 Switch 2 本地无线信号。";
+                                color: Theme.text-body;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "完全无需 root 权限，也不会向系统写入任何守护程序。适合未来接入 ESP32 桥接器使用。";
+                                color: Theme.text-secondary;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // Detail panel for Wi-Fi adapter selection + pkexec GUI authorization
+                if transport-mode == 0: VerticalLayout {
+                    spacing: 12px;
+
+                    SteamSettingsCard {
+                        title: "选择无线网卡";
+                        subtitle: "当前兼容性：" + adapter-status-label;
+                        focused: false;
+                        activated => { root.open-adapter-dropdown(); }
+
+                        SteamDropdownBox {
+                            value: selected-adapter-label;
+                            row-focused: false;
+                        }
+                    }
+
+                    SteamSettingsCard {
+                        title: "无线守护程序授权（仅需一次）";
+                        subtitle: helper-feedback-text != ""
+                            ? helper-feedback-text
+                            : "点击右侧按钮弹出系统图形密码框，将无线守护程序安装至 /var/lib/deckshare/libexec";
+                        focused: false;
+                        activated => { root.install-wifi-helper(); }
+
+                        if helper-installing: VerticalLayout {
+                            alignment: center;
+                            LoadingSpinner { spinner-size: 20px; }
+                        }
+                        Text {
+                            text: helper-ready ? "已授权" : "未授权";
+                            color: helper-ready ? Theme.status-ok : Theme.status-warn;
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        SteamCardButton {
+                            width: 196px;
+                            label: helper-installing ? "正在安装…" : (helper-ready ? "重新安装授权" : "GUI 弹窗授权安装");
+                            row-focused: false;
+                        }
+                    }
+                }
+
+                if transport-mode == 1: Rectangle {
+                    height: 112px;
+                    border-radius: 6px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.status-ok;
+                    VerticalLayout {
+                        padding: 22px;
+                        spacing: 6px;
+                        alignment: center;
+                        width: 100%;
+                        height: 100%;
+                        Text {
+                            text: "✓ 已选择 ESP32 预留模式 — 无需安装任何 root 守护程序";
+                            color: Theme.status-ok;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "你可以直接进入下一步导入密钥。将来若想改用 Steam Deck 内置网卡，可随时在「设置 → 无线网络」中授权启用。";
+                            color: Theme.text-secondary;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // WIZARD STEP 1: 导入 / 提取密钥（系统文件选择器）
+            // -----------------------------------------------------------------
+            if wizard-step == 1: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 14px;
+                alignment: start;
+
+                Text {
+                    text: "导入 Switch 密钥文件（保存在本机 ~/.config/deckshare/keys，权限 0600）";
+                    color: Theme.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                // Inline status card
+                Rectangle {
+                    height: keys-feedback-text != "" || keys-extracting ? 116px : 88px;
+                    border-radius: 4px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+
+                    VerticalLayout {
+                        padding-left: 22px;
+                        padding-right: 22px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 8px;
+                        alignment: center;
+                        width: 100%;
+                        height: 100%;
+
+                        HorizontalLayout {
+                            spacing: 28px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                horizontal-stretch: 1;
+                                VerticalLayout { alignment: center; Rectangle { width: 10px; height: 10px; border-radius: 5px; background: prod-keys-ready ? Theme.status-ok : Theme.status-warn; } }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "prod.keys"; color: Theme.text-primary; font-size: 15px; font-weight: 700; }
+                                    Text { text: prod-keys-detail; color: prod-keys-ready ? Theme.status-ok : Theme.status-warn; font-size: 13px; overflow: elide; }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                horizontal-stretch: 1;
+                                VerticalLayout { alignment: center; Rectangle { width: 10px; height: 10px; border-radius: 5px; background: passphrase-ready ? Theme.status-ok : Theme.status-warn; } }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text { text: "gameshare-passphrase.bin"; color: Theme.text-primary; font-size: 15px; font-weight: 700; }
+                                    Text { text: passphrase-detail; color: passphrase-ready ? Theme.status-ok : Theme.status-warn; font-size: 13px; overflow: elide; }
+                                }
+                            }
+                        }
+
+                        if keys-extracting: HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout { alignment: center; LoadingSpinner { spinner-size: 18px; } }
+                            Text { text: "正在从固件/NCA 离线解密提取 passphrase.bin……"; color: Theme.accent-blue; font-size: 13px; vertical-alignment: center; }
+                        }
+
+                        if !keys-extracting && keys-feedback-text != "": Text {
+                            text: keys-feedback-text;
+                            color: keys-feedback-is-error ? Theme.status-danger : Theme.status-ok;
+                            font-size: 13px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                SteamSettingsCard {
+                    title: "第一步：导入 prod.keys";
+                    subtitle: "打开系统文件管理器选择你的 Switch prod.keys";
+                    focused: false;
+                    activated => { root.import-prod-keys-dialog(); }
+                    SteamCardButton { width: 184px; label: prod-keys-ready ? "重新选择 prod.keys" : "选择 prod.keys"; row-focused: false; }
+                }
+
+                SteamSettingsCard {
+                    title: "第二步（方式 A）：直接导入 passphrase.bin";
+                    subtitle: "如果你已经有提取好的 16–64 字节二进制 passphrase.bin，可直接导入";
+                    focused: false;
+                    activated => { root.import-passphrase-dialog(); }
+                    SteamCardButton { width: 184px; label: passphrase-ready ? "重新选择 .bin" : "选择 .bin 文件"; row-focused: false; }
+                }
+
+                SteamSettingsCard {
+                    title: "第二步（方式 B）：使用 prod.keys 从 NCA / 完整固件包提取";
+                    subtitle: "支持 splay Program .nca、main NSO、完整固件 .zip 或完整固件文件夹";
+                    focused: false;
+                    activated => {
+                        if (keys-extracting) { root.cancel-key-extraction(); } else { root.extract-firmware-file-dialog(); }
+                    }
+
+                    if keys-extracting: SteamCardButton { width: 160px; label: "取消提取"; row-focused: false; }
+                    if !keys-extracting: Rectangle {
+                        width: 164px;
+                        height: 44px;
+                        border-radius: 3px;
+                        background: Theme.bg-control;
+                        TouchArea { clicked => { root.extract-firmware-file-dialog(); } }
+                        Text { text: "选择 .zip / .nca 文件"; color: #ffffff; font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    }
+                    if !keys-extracting: Rectangle {
+                        width: 152px;
+                        height: 44px;
+                        border-radius: 3px;
+                        background: Theme.bg-control;
+                        TouchArea { clicked => { root.extract-firmware-dir-dialog(); } }
+                        Text { text: "选择固件文件夹"; color: #ffffff; font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // WIZARD STEP 2: 个人资料（Steam 多账号导入 + 自定义头像与昵称）
+            // -----------------------------------------------------------------
+            if wizard-step == 2: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 16px;
+                alignment: start;
+
+                Text {
+                    text: "设置你在 Switch 2 游戏分享房间中显示的头像与昵称";
+                    color: Theme.text-primary;
+                    font-size: 20px;
+                    font-weight: 700;
+                }
+
+                // Current profile preview + custom nickname input + custom image picker
+                Rectangle {
+                    height: 148px;
+                    border-radius: 6px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+
+                    HorizontalLayout {
+                        padding: 24px;
+                        spacing: 24px;
+                        width: 100%;
+                        height: 100%;
+
+                        VerticalLayout {
+                            alignment: center;
+                            AvatarCircle { diameter: 92px; avatar-image: self-avatar; }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 10px;
+                            horizontal-stretch: 1;
+
+                            Text { text: "自定义显示昵称（最多 32 字节）："; color: Theme.text-secondary; font-size: 13px; }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+                                height: 46px;
+
+                                Rectangle {
+                                    min-width: 340px;
+                                    horizontal-stretch: 1;
+                                    height: 46px;
+                                    border-radius: 4px;
+                                    background: Theme.dark-mode ? #12151b : #ffffff;
+                                    border-width: 1.5px;
+                                    border-color: Theme.accent-blue;
+
+                                    TextInput {
+                                        x: 14px;
+                                        y: 0px;
+                                        width: parent.width - 28px;
+                                        height: 100%;
+                                        text <=> draft-player-name;
+                                        color: Theme.text-primary;
+                                        font-size: 17px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        single-line: true;
+                                        accepted => { root.save-player-name(self.text); }
+                                    }
+                                }
+
+                                SteamFlatButton {
+                                    width: 130px;
+                                    height: 46px;
+                                    label: "保存昵称";
+                                    focused: false;
+                                    clicked => { root.save-player-name(draft-player-name); }
+                                }
+                                SteamFlatButton {
+                                    width: 176px;
+                                    height: 46px;
+                                    label: "选择自定义头像…";
+                                    focused: false;
+                                    clicked => { root.pick-avatar-file(); }
+                                }
+                                SteamFlatButton {
+                                    width: 124px;
+                                    height: 46px;
+                                    label: "恢复默认";
+                                    focused: false;
+                                    clicked => { root.reset-default-avatar(); }
+                                }
+                            }
+
+                            if profile-feedback-text != "": Text {
+                                text: profile-feedback-text;
+                                color: profile-feedback-is-error ? Theme.status-danger : Theme.status-ok;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+
+                // Local Steam multi-account quick import
+                Text {
+                    text: steam-accounts.length > 1
+                        ? "检测到本机登录了多个 Steam 账号，点击任意账号即可一键导入其头像与昵称："
+                        : (steam-accounts.length == 1
+                            ? "检测到本机已登录 Steam 账号，点击即可一键导入头像与昵称："
+                            : "未在本机检测到 Steam 登录缓存，你可以直接输入昵称并通过上方按钮选择自定义头像图片。");
+                    color: Theme.text-body;
+                    font-size: 15px;
+                    font-weight: 600;
+                }
+
+                if steam-accounts.length > 0: HorizontalLayout {
+                    spacing: 14px;
+                    height: 172px;
+                    alignment: start;
+
+                    for acc[aidx] in steam-accounts: Rectangle {
+                        width: 214px;
+                        height: 172px;
+                        border-radius: 6px;
+                        background: Theme.bg-card;
+                        border-width: acc.most-recent ? 2px : 1px;
+                        border-color: acc.most-recent ? Theme.accent-blue : Theme.divider;
+
+                        TouchArea { clicked => { root.select-steam-account(aidx); } }
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+                            alignment: center;
+                            width: 100%;
+                            height: 100%;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                AvatarCircle { diameter: 74px; avatar-image: acc.avatar; }
+                            }
+                            Text {
+                                text: acc.persona-name;
+                                color: Theme.text-primary;
+                                font-size: 15px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: acc.sublabel;
+                                color: acc.most-recent ? Theme.accent-blue : Theme.text-secondary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // WIZARD STEP 3: 询问是否添加到 Steam 非 Steam 应用
+            // -----------------------------------------------------------------
+            if wizard-step == 3: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 20px;
+                alignment: center;
+
+                Rectangle {
+                    height: 360px;
+                    border-radius: 8px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.divider;
+
+                    VerticalLayout {
+                        padding: 36px;
+                        spacing: 18px;
+                        alignment: center;
+                        width: 100%;
+                        height: 100%;
+
+                        Text {
+                            text: "是否将 DeckShare 添加到 Steam 非 Steam 游戏？";
+                            color: Theme.text-primary;
+                            font-size: 24px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "添加后即可直接回到 Steam 游戏模式（Gamescope）启动 DeckShare 并使用手柄游玩，无需再切回桌面。";
+                            color: Theme.text-body;
+                            font-size: 16px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 4px;
+                            background: Theme.dark-mode ? #15171e : #e5e7eb;
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                alignment: center;
+                                Text {
+                                    text: "程序路径：" + app-executable-hint;
+                                    color: Theme.text-secondary;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        if steam-shortcut-feedback != "": Text {
+                            text: steam-shortcut-feedback;
+                            color: steam-shortcut-is-error ? Theme.status-danger : Theme.status-ok;
+                            font-size: 14px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 16px;
+
+                            SteamFlatButton {
+                                width: 270px;
+                                height: 54px;
+                                label: "添加到 Steam 并完成配置";
+                                focused: true;
+                                clicked => { root.finish-onboarding(true); }
+                            }
+
+                            SteamFlatButton {
+                                width: 220px;
+                                height: 54px;
+                                label: "暂不添加，直接完成";
+                                focused: false;
+                                clicked => { root.finish-onboarding(false); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Wizard Footer Controls (Steps 0..2)
+            if wizard-step < 3: Rectangle { height: 1px; background: Theme.divider; }
+
+            if wizard-step < 3: HorizontalLayout {
+                height: 50px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    if wizard-step > 0: SteamFlatButton {
+                        width: 140px;
+                        height: 48px;
+                        label: "上一步";
+                        focused: false;
+                        clicked => { wizard-step = wizard-step - 1; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    SteamFlatButton {
+                        width: 150px;
+                        height: 48px;
+                        label: "稍后再说";
+                        focused: false;
+                        clicked => {
+                            if (wizard-step == 2) {
+                                root.save-player-name(draft-player-name);
+                            }
+                            wizard-step = wizard-step + 1;
+                        }
+                    }
+                    SteamFlatButton {
+                        width: 180px;
+                        height: 48px;
+                        label: "下一步 →";
+                        focused: true;
+                        clicked => {
+                            if (wizard-step == 2) {
+                                root.save-player-name(draft-player-name);
+                            }
+                            wizard-step = wizard-step + 1;
+                        }
                     }
                 }
             }
@@ -1850,198 +2687,171 @@ export component DeckShareWindow inherits Window {
     }
 
     // =========================================================================
-    // AVATAR PICKER MODAL OVERLAY (Controller 4x2 Grid + File Picker + Reset)
+    // STEAM MULTI-ACCOUNT & CUSTOM AVATAR MODAL (Zero presets, zero folder scan)
     // =========================================================================
-    if show-avatar-modal: Rectangle {
+    if show-steam-profile-modal: Rectangle {
         x: 0px;
         y: 0px;
         width: 100%;
         height: 100%;
         background: #000000b8;
 
-        TouchArea {}
+        TouchArea { clicked => { show-steam-profile-modal = false; } }
 
         Rectangle {
-            x: (parent.width - 860px) / 2;
-            y: (parent.height - 560px) / 2;
-            width: 860px;
-            height: 560px;
+            x: (parent.width - 780px) / 2;
+            y: (parent.height - 460px) / 2;
+            width: 780px;
+            height: 460px;
             border-radius: 6px;
             background: Theme.bg-modal;
             border-width: 1px;
             border-color: Theme.border-subtle;
 
+            TouchArea {}
+
             VerticalLayout {
                 padding-top: 24px;
                 padding-bottom: 24px;
-                padding-left: 34px;
-                padding-right: 34px;
+                padding-left: 32px;
+                padding-right: 32px;
                 spacing: 16px;
                 width: 100%;
                 height: 100%;
 
                 HorizontalLayout {
-                    height: 32px;
+                    height: 30px;
                     alignment: space-between;
                     Text {
-                        text: "选择头像";
+                        text: "头像与 Steam 账号导入";
                         color: Theme.text-primary;
                         font-size: 21px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
                     Text {
-                        text: "自动扫描 ~/Pictures 与 ~/Downloads 图片，亦可选择内置预设";
+                        text: steam-accounts.length > 0
+                            ? "选择本机 Steam 账号一键导入头像与昵称"
+                            : "可在桌面模式通过系统文件选择器上传自定义图片";
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: 13px;
                         vertical-alignment: center;
                     }
                 }
 
                 Rectangle { height: 1px; background: Theme.divider; }
 
-                // Row 0 of 4x2 circular avatar grid (indices 0..3)
-                HorizontalLayout {
-                    spacing: 14px;
-                    height: 166px;
+                if steam-accounts.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 6px;
+                    background: Theme.dark-mode ? #181a21 : #f3f4f6;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        padding: 24px;
+                        width: 100%;
+                        height: 100%;
+                        Text {
+                            text: "未在本机检测到已登录的 Steam 账号缓存";
+                            color: Theme.text-primary;
+                            font-size: 16px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "你可以在桌面模式下点击下方「选择自定义图片…」导入本地图片作为头像。";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
 
-                    for i in [0, 1, 2, 3]: Rectangle {
-                        horizontal-stretch: 1;
-                        height: 166px;
+                if steam-accounts.length > 0: HorizontalLayout {
+                    spacing: 14px;
+                    vertical-stretch: 1;
+                    alignment: start;
+
+                    for acc[aidx] in steam-accounts: Rectangle {
+                        width: 170px;
+                        height: 196px;
                         border-radius: 6px;
-                        background: avatar-picker-focus == i ? Theme.focus-bg : Theme.bg-card;
-                        border-width: avatar-picker-focus == i ? 0px : 1px;
-                        border-color: Theme.dark-mode ? #2a2f3a : Theme.divider;
+                        background: steam-account-focus == aidx ? Theme.focus-bg : Theme.bg-card;
+                        border-width: steam-account-focus == aidx ? 0px : 1px;
+                        border-color: Theme.divider;
 
                         TouchArea {
                             clicked => {
-                                avatar-picker-focus = i;
-                                root.select-avatar-candidate(i);
+                                steam-account-focus = aidx;
+                                root.select-steam-account(aidx);
                             }
                         }
 
-                        if i < avatar-choices.length: VerticalLayout {
+                        VerticalLayout {
                             alignment: center;
-                            spacing: 8px;
-                            padding: 12px;
+                            spacing: 10px;
+                            padding: 14px;
                             width: 100%;
                             height: 100%;
 
                             HorizontalLayout {
                                 alignment: center;
-                                AvatarCircle {
-                                    diameter: 78px;
-                                    avatar-image: avatar-choices[i].preview;
-                                }
+                                AvatarCircle { diameter: 82px; avatar-image: acc.avatar; }
                             }
                             Text {
-                                text: avatar-choices[i].label;
-                                color: avatar-picker-focus == i ? Theme.text-inverse : Theme.text-primary;
-                                font-size: 14px;
+                                text: acc.persona-name;
+                                color: steam-account-focus == aidx ? Theme.text-inverse : Theme.text-primary;
+                                font-size: 15px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
                                 overflow: elide;
                             }
                             Text {
-                                text: avatar-choices[i].sublabel;
-                                color: avatar-picker-focus == i ? Theme.text-inverse-sub : Theme.text-secondary;
-                                font-size: 11px;
-                                horizontal-alignment: center;
-                            }
-                        }
-                    }
-                }
-
-                // Row 1 of 4x2 circular avatar grid (indices 4..7)
-                HorizontalLayout {
-                    spacing: 14px;
-                    height: 166px;
-
-                    for i in [4, 5, 6, 7]: Rectangle {
-                        horizontal-stretch: 1;
-                        height: 166px;
-                        border-radius: 6px;
-                        background: avatar-picker-focus == i ? Theme.focus-bg : Theme.bg-card;
-                        border-width: avatar-picker-focus == i ? 0px : 1px;
-                        border-color: Theme.dark-mode ? #2a2f3a : Theme.divider;
-
-                        TouchArea {
-                            clicked => {
-                                avatar-picker-focus = i;
-                                root.select-avatar-candidate(i);
-                            }
-                        }
-
-                        if i < avatar-choices.length: VerticalLayout {
-                            alignment: center;
-                            spacing: 8px;
-                            padding: 12px;
-                            width: 100%;
-                            height: 100%;
-
-                            HorizontalLayout {
-                                alignment: center;
-                                AvatarCircle {
-                                    diameter: 78px;
-                                    avatar-image: avatar-choices[i].preview;
-                                }
-                            }
-                            Text {
-                                text: avatar-choices[i].label;
-                                color: avatar-picker-focus == i ? Theme.text-inverse : Theme.text-primary;
-                                font-size: 14px;
-                                font-weight: 700;
+                                text: acc.sublabel;
+                                color: steam-account-focus == aidx ? Theme.text-inverse-sub : Theme.text-secondary;
+                                font-size: 12px;
                                 horizontal-alignment: center;
                                 overflow: elide;
                             }
-                            Text {
-                                text: avatar-choices[i].sublabel;
-                                color: avatar-picker-focus == i ? Theme.text-inverse-sub : Theme.text-secondary;
-                                font-size: 11px;
-                                horizontal-alignment: center;
-                            }
                         }
                     }
                 }
 
-                Rectangle { vertical-stretch: 1; }
+                if profile-feedback-text != "": Text {
+                    text: profile-feedback-text;
+                    color: profile-feedback-is-error ? Theme.status-danger : Theme.status-ok;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
 
-                // Bottom action row (indices 8=同步Steam, 9=文件管理器, 10=恢复默认, 11=关闭)
                 HorizontalLayout {
                     spacing: 10px;
                     alignment: space-between;
 
                     HorizontalLayout {
                         spacing: 10px;
-                        if has-steam-avatar: SteamFlatButton {
-                            width: 172px;
+                        SteamFlatButton {
+                            width: 236px;
                             height: 46px;
-                            label: "同步 Steam 头像";
-                            focused: avatar-picker-focus == 8;
-                            clicked => { avatar-picker-focus = 8; root.sync-steam-avatar(); }
+                            label: "从系统文件管理器选择…";
+                            focused: steam-account-focus == steam-accounts.length;
+                            clicked => { root.pick-avatar-file(); }
                         }
                         SteamFlatButton {
-                            width: 192px;
-                            height: 46px;
-                            label: "从文件管理器选择…";
-                            focused: avatar-picker-focus == 9;
-                            clicked => { avatar-picker-focus = 9; root.pick-avatar-file(); }
-                        }
-                        SteamFlatButton {
-                            width: 146px;
+                            width: 148px;
                             height: 46px;
                             label: "恢复默认头像";
-                            focused: avatar-picker-focus == 10;
-                            clicked => { avatar-picker-focus = 10; root.reset-default-avatar(); }
+                            focused: steam-account-focus == steam-accounts.length + 1;
+                            clicked => { root.reset-default-avatar(); }
                         }
                     }
 
                     SteamFlatButton {
-                        width: 106px;
+                        width: 108px;
                         height: 46px;
                         label: "关闭";
-                        focused: avatar-picker-focus == 11;
-                        clicked => { show-avatar-modal = false; }
+                        focused: steam-account-focus == steam-accounts.length + 2;
+                        clicked => { show-steam-profile-modal = false; }
                     }
                 }
             }
@@ -2187,295 +2997,9 @@ export component DeckShareWindow inherits Window {
     }
 
     // =========================================================================
-    // GAMESCOPE-NATIVE FILE & FIRMWARE FOLDER PICKER MODAL
-    // Full D-pad / Stick + L1/R1 + A/B/X/Y controller support (no mouse needed!)
-    // =========================================================================
-    if show-file-modal: Rectangle {
-        x: 0px;
-        y: 0px;
-        width: 100%;
-        height: 100%;
-        background: #000000b8;
-
-        TouchArea { clicked => { show-file-modal = false; } }
-
-        Rectangle {
-            x: (parent.width - 900px) / 2;
-            y: (parent.height - 600px) / 2;
-            width: 900px;
-            height: 600px;
-            border-radius: 6px;
-            background: Theme.bg-modal;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
-
-            TouchArea {}
-
-            VerticalLayout {
-                padding-top: 22px;
-                padding-bottom: 20px;
-                padding-left: 28px;
-                padding-right: 28px;
-                spacing: 12px;
-                width: 100%;
-                height: 100%;
-
-                // Title & format hint
-                VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: file-modal-title;
-                        color: Theme.text-primary;
-                        font-size: 20px;
-                        font-weight: 700;
-                    }
-                    Text {
-                        text: file-modal-hint;
-                        color: Theme.text-secondary;
-                        font-size: 13px;
-                    }
-                }
-
-                // Quick-jump location tabs (L1 / R1 to switch)
-                HorizontalLayout {
-                    spacing: 8px;
-                    height: 36px;
-                    alignment: space-between;
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        DeckBumperPill { label: "L1"; }
-                        for loc[lidx] in ["自动发现", "下载", "主目录", "外置存储"]: Rectangle {
-                            width: 102px;
-                            height: 34px;
-                            border-radius: 3px;
-                            background: file-modal-tab == lidx ? Theme.focus-bg : Theme.bg-card;
-                            border-width: file-modal-tab == lidx ? 0px : 1px;
-                            border-color: Theme.divider;
-                            TouchArea { clicked => { root.file-modal-switch-tab(lidx); } }
-                            Text {
-                                text: loc;
-                                color: file-modal-tab == lidx ? Theme.text-inverse : Theme.text-body;
-                                font-size: 14px;
-                                font-weight: file-modal-tab == lidx ? 700 : 500;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                width: 100%;
-                                height: 100%;
-                            }
-                        }
-                        DeckBumperPill { label: "R1"; }
-                    }
-
-                    Text {
-                        text: file-modal-total > 0
-                            ? ((file-modal-cursor + 1) + " / " + file-modal-total)
-                            : "0 项";
-                        color: Theme.text-secondary;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Current directory breadcrumb bar
-                Rectangle {
-                    height: 32px;
-                    border-radius: 3px;
-                    background: Theme.dark-mode ? #15171e : #e5e7eb;
-                    HorizontalLayout {
-                        padding-left: 12px;
-                        padding-right: 12px;
-                        width: 100%;
-                        height: 100%;
-                        Text {
-                            text: file-modal-path;
-                            color: Theme.text-body;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                }
-
-                // Scrollable paged file & directory list (up to 7 visible items)
-                Rectangle {
-                    vertical-stretch: 1;
-                    border-radius: 4px;
-                    background: Theme.dark-mode ? #181a21 : #f3f4f6;
-                    border-width: 1px;
-                    border-color: Theme.divider;
-
-                    if file-modal-items.length == 0: VerticalLayout {
-                        alignment: center;
-                        spacing: 8px;
-                        padding: 28px;
-                        width: 100%;
-                        height: 100%;
-                        Text {
-                            text: file-modal-tab == 0
-                                ? "暂未在常见目录中发现匹配文件"
-                                : "当前文件夹中没有匹配的文件或子目录";
-                            color: Theme.text-primary;
-                            font-size: 16px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: "请按 R1 切换至「下载 / 主目录 / 外置存储」手动浏览，或按 Y 呼出系统文件选择器。";
-                            color: Theme.text-secondary;
-                            font-size: 13px;
-                            horizontal-alignment: center;
-                        }
-                    }
-
-                    if file-modal-items.length > 0: VerticalLayout {
-                        padding: 8px;
-                        spacing: 4px;
-                        alignment: start;
-                        width: 100%;
-                        height: 100%;
-
-                        for item[iidx] in file-modal-items: Rectangle {
-                            height: 46px;
-                            border-radius: 3px;
-                            background: file-modal-focus == iidx ? Theme.focus-bg : transparent;
-
-                            TouchArea {
-                                clicked => {
-                                    file-modal-focus = iidx;
-                                    root.file-modal-activate(iidx);
-                                }
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 12px;
-                                padding-right: 14px;
-                                spacing: 12px;
-                                alignment: space-between;
-                                width: 100%;
-                                height: 100%;
-
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: start;
-
-                                    // Clean type badge pill
-                                    VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 50px;
-                                            height: 24px;
-                                            border-radius: 3px;
-                                            background: file-modal-focus == iidx
-                                                ? #0e141b
-                                                : (item.is-firmware-dir || item.badge == "ZIP" || item.badge == "NCA"
-                                                    ? #1a9fff33
-                                                    : Theme.bg-control);
-                                            Text {
-                                                text: item.badge;
-                                                color: file-modal-focus == iidx
-                                                    ? #ffffff
-                                                    : (item.is-firmware-dir || item.badge == "ZIP" || item.badge == "NCA"
-                                                        ? Theme.accent-blue
-                                                        : Theme.text-body);
-                                                font-size: 11px;
-                                                font-weight: 700;
-                                                horizontal-alignment: center;
-                                                vertical-alignment: center;
-                                                width: 100%;
-                                                height: 100%;
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        spacing: 1px;
-                                        Text {
-                                            text: item.label;
-                                            color: file-modal-focus == iidx ? Theme.text-inverse : Theme.text-primary;
-                                            font-size: 15px;
-                                            font-weight: file-modal-focus == iidx ? 700 : 500;
-                                            overflow: elide;
-                                        }
-                                        if item.sublabel != "": Text {
-                                            text: item.sublabel;
-                                            color: file-modal-focus == iidx ? Theme.text-inverse-sub : Theme.text-secondary;
-                                            font-size: 12px;
-                                            overflow: elide;
-                                        }
-                                    }
-                                }
-
-                                Text {
-                                    text: item.is-dir ? "›" : "选择";
-                                    color: file-modal-focus == iidx ? Theme.text-inverse-sub : Theme.text-secondary;
-                                    font-size: item.is-dir ? 19px : 13px;
-                                    vertical-alignment: center;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Bottom action row
-                HorizontalLayout {
-                    alignment: space-between;
-                    spacing: 10px;
-                    height: 44px;
-
-                    HorizontalLayout {
-                        spacing: 10px;
-                        if file-modal-allow-folder && file-modal-tab != 0: SteamFlatButton {
-                            width: 196px;
-                            height: 42px;
-                            label: "X · 提取当前文件夹";
-                            focused: false;
-                            clicked => { root.file-modal-use-current-dir(); }
-                        }
-                        SteamFlatButton {
-                            width: 174px;
-                            height: 42px;
-                            label: "Y · 系统选文件";
-                            focused: false;
-                            clicked => { root.file-modal-open-system-picker(false); }
-                        }
-                        if file-modal-allow-folder: SteamFlatButton {
-                            width: 164px;
-                            height: 42px;
-                            label: "系统选文件夹";
-                            focused: false;
-                            clicked => { root.file-modal-open-system-picker(true); }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 12px;
-                        alignment: center;
-                        Text {
-                            text: "↑/↓ 移动 · A 选择/进入";
-                            color: Theme.text-secondary;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                        SteamFlatButton {
-                            width: 102px;
-                            height: 42px;
-                            label: "B · 取消";
-                            focused: false;
-                            clicked => { show-file-modal = false; }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // =========================================================================
     // FOOTER BAR (60px on Settings pixel-matched to real SteamOS #121317!)
     // =========================================================================
-    if page != 5: Rectangle {
+    if page != 5 && page != 7 && page != 8: Rectangle {
         x: 0px;
         y: parent.height - (page == 4 ? 60px : 52px);
         width: 100%;

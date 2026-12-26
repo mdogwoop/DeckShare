@@ -1,28 +1,30 @@
 //! DeckShare Steam Deck Gamescope / Big Picture GUI entry point (Slint).
 mod avatar;
+mod env_detect;
 mod gamepad;
 mod keys_ui;
 mod video_stream;
 
 use anyhow::Result;
 use avatar::{
-    AVATAR_PRESETS, AvatarCandidate, AvatarCandidateSource, SteamAccountProfile,
-    circular_image_from_bytes, circular_image_from_path, circular_placeholder_image,
-    circular_preset_image, collect_avatar_candidates, convert_local_image_to_avatar_jpeg,
-    discover_local_steam_profile, load_self_circular_avatar, pick_image_via_system_dialog,
-    preset_to_avatar_jpeg, render_candidate_preview, rounded_cover_image_from_path,
-    trigger_steamos_virtual_keyboard,
+    SteamAccountProfile, circular_image_from_bytes, circular_image_from_path,
+    circular_placeholder_image, convert_local_image_to_avatar_jpeg, discover_all_steam_profiles,
+    load_self_circular_avatar, pick_image_via_system_dialog, rounded_cover_image_from_path,
+    sanitize_persona_name, steam_account_circular_avatar, trigger_steamos_virtual_keyboard,
 };
 use deckshare_core::{
-    config::{AppConfig, AppPaths, atomic_write_private, open_directory_in_file_manager},
+    config::{AppConfig, AppPaths, TransportMode, atomic_write_private, open_directory_in_file_manager},
     logging::{self, LogConfig, LogFormat},
     passphrase::prod_keys_has_header_key,
     profile::{self, DEFAULT_AVATAR_JPEG},
 };
+use env_detect::{
+    RuntimeEnvironment, detect_runtime_environment, install_wifi_helper_via_pkexec,
+    locate_deckshare_cli, register_in_steam_shortcut,
+};
 use keys_ui::{
-    BrowserEntry, KeyPickerMode, discover_key_candidates, extract_passphrase_from_source,
-    home_dir, import_passphrase_bin_file, import_prod_keys_file, list_directory_entries,
-    pick_via_system_dialog, quick_location_path,
+    KeyPickerMode, extract_passphrase_from_source, import_passphrase_bin_file,
+    import_prod_keys_file, pick_via_system_dialog,
 };
 use deckshare_input::{
     model::{AbxyLayout, ControllerColors, ControllerProfile, SlotId, VirtualControllerModel},
@@ -192,9 +194,8 @@ struct AdapterChoice {
     status_label: String,
 }
 
-const FILE_PICKER_VISIBLE: usize = 7;
-
 struct AppState {
+    runtime: RuntimeEnvironment,
     paths: AppPaths,
     cfg: AppConfig,
     ctrl_profile: ControllerProfile,
@@ -202,17 +203,10 @@ struct AppState {
     adapter_idx: usize,
     active_slot: SlotId,
     active_dropdown: ActiveDropdown,
-    picker_mode: KeyPickerMode,
-    picker_tab: i32,
-    picker_dir: PathBuf,
-    picker_entries: Vec<BrowserEntry>,
-    picker_cursor: usize,
-    picker_window_start: usize,
     extract_cancel: Option<Arc<AtomicBool>>,
     active_child: Option<Child>,
     scan_started_at: Option<Instant>,
-    steam_profile: Option<SteamAccountProfile>,
-    avatar_candidates: Vec<AvatarCandidate>,
+    steam_accounts: Vec<SteamAccountProfile>,
     last_host_avatar_path: Option<String>,
     last_cover_path: Option<String>,
     last_p3_avatar_path: Option<String>,
@@ -221,11 +215,13 @@ struct AppState {
 
 impl AppState {
     fn load() -> Result<Self> {
+        let runtime = detect_runtime_environment();
         let paths = AppPaths::resolve(None)?;
         let cfg = AppConfig::load(&paths).unwrap_or_default();
         let ctrl_profile = load_profile(&paths, &cfg.active_controller_profile).unwrap_or_default();
-        let steam_profile = discover_local_steam_profile();
+        let steam_accounts = discover_all_steam_profiles();
         let mut st = Self {
+            runtime,
             paths,
             cfg,
             ctrl_profile,
@@ -233,17 +229,10 @@ impl AppState {
             adapter_idx: 0,
             active_slot: SlotId::P1,
             active_dropdown: ActiveDropdown::None,
-            picker_mode: KeyPickerMode::ProdKeys,
-            picker_tab: 0,
-            picker_dir: home_dir(),
-            picker_entries: Vec::new(),
-            picker_cursor: 0,
-            picker_window_start: 0,
             extract_cancel: None,
             active_child: None,
             scan_started_at: None,
-            steam_profile,
-            avatar_candidates: Vec::new(),
+            steam_accounts,
             last_host_avatar_path: None,
             last_cover_path: None,
             last_p3_avatar_path: None,
@@ -253,87 +242,28 @@ impl AppState {
         Ok(st)
     }
 
-    fn open_file_picker(&mut self, mode: KeyPickerMode, win: &DeckShareWindow) {
-        self.picker_mode = mode;
-        self.picker_tab = 0;
-        self.picker_dir = quick_location_path(1).unwrap_or_else(home_dir);
-        self.picker_entries = discover_key_candidates(mode);
-        self.picker_cursor = 0;
-        self.picker_window_start = 0;
-        win.set_file_modal_title(SharedString::from(mode.modal_title()));
-        win.set_file_modal_hint(SharedString::from(mode.modal_hint()));
-        win.set_file_modal_allow_folder(mode.allows_folder_selection());
-        self.sync_file_picker(win);
-        win.set_show_file_modal(true);
-    }
-
-    fn switch_file_picker_tab(&mut self, tab: i32, win: &DeckShareWindow) {
-        let tab = tab.rem_euclid(4);
-        self.picker_tab = tab;
-        if tab == 0 {
-            self.picker_entries = discover_key_candidates(self.picker_mode);
-        } else {
-            let dir = quick_location_path(tab).unwrap_or_else(home_dir);
-            self.picker_dir = dir.clone();
-            self.picker_entries = list_directory_entries(&dir, self.picker_mode);
-        }
-        self.picker_cursor = 0;
-        self.picker_window_start = 0;
-        self.sync_file_picker(win);
-    }
-
-    fn enter_file_picker_dir(&mut self, dir: PathBuf, win: &DeckShareWindow) {
-        if self.picker_tab == 0 {
-            self.picker_tab = 2;
-        }
-        self.picker_dir = dir.clone();
-        self.picker_entries = list_directory_entries(&dir, self.picker_mode);
-        self.picker_cursor = 0;
-        self.picker_window_start = 0;
-        self.sync_file_picker(win);
-    }
-
-    fn move_file_picker(&mut self, delta: i32, win: &DeckShareWindow) {
-        let len = self.picker_entries.len();
-        if len == 0 {
-            return;
-        }
-        let next = (self.picker_cursor as i32 + delta).rem_euclid(len as i32) as usize;
-        self.picker_cursor = next;
-        if self.picker_cursor < self.picker_window_start {
-            self.picker_window_start = self.picker_cursor;
-        } else if self.picker_cursor >= self.picker_window_start + FILE_PICKER_VISIBLE {
-            self.picker_window_start = self.picker_cursor + 1 - FILE_PICKER_VISIBLE;
-        }
-        self.sync_file_picker(win);
-    }
-
-    fn sync_file_picker(&self, win: &DeckShareWindow) {
-        let total = self.picker_entries.len();
-        let end = (self.picker_window_start + FILE_PICKER_VISIBLE).min(total);
-        let items: Vec<FileBrowserItem> = self
-            .picker_entries
-            .get(self.picker_window_start..end)
-            .unwrap_or(&[])
+    fn refresh_steam_accounts(&mut self, win: &DeckShareWindow) {
+        self.steam_accounts = discover_all_steam_profiles();
+        let items: Vec<SteamAccountItem> = self
+            .steam_accounts
             .iter()
-            .map(|e| FileBrowserItem {
-                label: SharedString::from(e.label.as_str()),
-                sublabel: SharedString::from(e.sublabel.as_str()),
-                badge: SharedString::from(e.badge.as_str()),
-                is_dir: e.is_dir,
-                is_firmware_dir: e.is_firmware_dir,
+            .map(|acc| {
+                let sub = if acc.most_recent {
+                    "最近使用的 Steam 账号".to_owned()
+                } else if let Some(acct) = &acc.account_name {
+                    format!("账号：{acct}")
+                } else {
+                    "本机 Steam 账号".to_owned()
+                };
+                SteamAccountItem {
+                    persona_name: SharedString::from(acc.display_label()),
+                    sublabel: SharedString::from(sub),
+                    avatar: steam_account_circular_avatar(acc, 148),
+                    most_recent: acc.most_recent,
+                }
             })
             .collect();
-        win.set_file_modal_tab(self.picker_tab);
-        win.set_file_modal_path(SharedString::from(if self.picker_tab == 0 {
-            "自动扫描：下载 / 桌面 / 文档 / 主目录 / 外置存储".to_owned()
-        } else {
-            self.picker_dir.display().to_string()
-        }));
-        win.set_file_modal_items(ModelRc::from(Rc::new(VecModel::from(items))));
-        win.set_file_modal_total(total as i32);
-        win.set_file_modal_cursor(self.picker_cursor as i32);
-        win.set_file_modal_focus(self.picker_cursor.saturating_sub(self.picker_window_start) as i32);
+        win.set_steam_accounts(ModelRc::from(Rc::new(VecModel::from(items))));
     }
 
     fn refresh_self_avatar(&self, win: &DeckShareWindow) {
@@ -341,15 +271,14 @@ impl AppState {
         let img = load_self_circular_avatar(&self.paths.avatar_file, 144, ring);
         win.set_self_avatar(img);
         win.set_custom_avatar_enabled(self.cfg.profile.custom_avatar && self.paths.avatar_file.is_file());
+        let primary_steam = self.steam_accounts.first();
         win.set_has_steam_avatar(
-            self.steam_profile
-                .as_ref()
+            primary_steam
                 .and_then(|p| p.avatar_path.as_ref())
                 .is_some(),
         );
         win.set_steam_persona_name(SharedString::from(
-            self.steam_profile
-                .as_ref()
+            primary_steam
                 .and_then(|p| p.persona_name.as_deref())
                 .unwrap_or(""),
         ));
@@ -372,20 +301,6 @@ impl AppState {
         win.set_p3_name(SharedString::from(""));
         win.set_p4_present(false);
         win.set_p4_name(SharedString::from(""));
-    }
-
-    fn populate_avatar_picker(&mut self, win: &DeckShareWindow) {
-        self.avatar_candidates = collect_avatar_candidates();
-        let items: Vec<AvatarChoiceItem> = self
-            .avatar_candidates
-            .iter()
-            .map(|c| AvatarChoiceItem {
-                label: SharedString::from(c.label.as_str()),
-                sublabel: SharedString::from(c.sublabel.as_str()),
-                preview: render_candidate_preview(c, 156),
-            })
-            .collect();
-        win.set_avatar_choices(ModelRc::from(Rc::new(VecModel::from(items))));
     }
 
     fn refresh_adapters(&mut self) {
@@ -447,7 +362,22 @@ impl AppState {
     }
 
     fn sync_to_window(&self, win: &DeckShareWindow) {
+        win.set_is_gamescope(self.runtime.is_gamescope);
+        win.set_transport_mode(match self.cfg.transport_mode {
+            TransportMode::Wifi => 0,
+            TransportMode::Esp32 => 1,
+        });
+        let exe_hint = self
+            .runtime
+            .appimage_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .or_else(|| std::env::current_exe().ok().map(|p| p.display().to_string()))
+            .unwrap_or_else(|| "DeckShare.AppImage".to_owned());
+        win.set_app_executable_hint(SharedString::from(exe_hint));
+
         win.set_player_name(SharedString::from(self.cfg.profile.display_name.as_str()));
+        win.set_draft_player_name(SharedString::from(self.cfg.profile.display_name.as_str()));
         win.set_ethernet_guard(!self.cfg.allow_no_ethernet);
         win.set_audio_muted(!self.cfg.audio.enabled);
         self.refresh_self_avatar(win);
@@ -489,10 +419,11 @@ impl AppState {
         win.set_passphrase_detail(SharedString::from(pass_detail));
 
         let helper = check_status();
+        win.set_helper_ready(helper.passwordless_ping_ok);
         win.set_helper_status_label(SharedString::from(if helper.passwordless_ping_ok {
             "已授权"
         } else {
-            "需执行一次免密安装"
+            "未授权"
         }));
 
         let decky = detect_decky_environment();
@@ -526,25 +457,13 @@ impl AppState {
     }
 }
 
-fn find_deckshare_cli() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = dir.join("deckshare");
-        if sibling.is_file() {
-            return sibling;
-        }
-    }
-    PathBuf::from("deckshare")
-}
-
 fn settings_row_count(tab: i32) -> i32 {
     match tab {
         0 => 5,
         1 => 6,
         2 => 4,
         3 => 4,
-        _ => 3,
+        _ => 4,
     }
 }
 
@@ -555,7 +474,6 @@ fn dispatch_key_source(
     weak: slint::Weak<DeckShareWindow>,
 ) {
     let Some(w) = weak.upgrade() else { return };
-    w.set_show_file_modal(false);
 
     match mode {
         KeyPickerMode::ProdKeys => {
@@ -664,26 +582,41 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     win.set_has_steam_avatar(true);
     win.set_steam_persona_name(SharedString::from("SteamPlayer"));
     let ring = Some([0xdc, 0xde, 0xdf, 0xff]);
-    if let Some(self_img) = circular_image_from_bytes(DEFAULT_AVATAR_JPEG, 144, ring) {
-        win.set_self_avatar(self_img);
-    } else {
-        win.set_self_avatar(circular_preset_image(&AVATAR_PRESETS[0], 144, ring));
-    }
-    win.set_host_avatar(circular_preset_image(&AVATAR_PRESETS[1], 112, ring));
-    win.set_p3_avatar(circular_preset_image(&AVATAR_PRESETS[2], 108, ring));
+    let self_img = circular_image_from_bytes(DEFAULT_AVATAR_JPEG, 144, ring).unwrap_or_else(|| {
+        circular_placeholder_image([0x1a, 0x9f, 0xff], [0x0f, 0x4c, 0x81], 144, ring)
+    });
+    win.set_self_avatar(self_img.clone());
+    win.set_host_avatar(circular_placeholder_image(
+        [0xe6, 0x00, 0x12],
+        [0x99, 0x1b, 0x1b],
+        112,
+        ring,
+    ));
+    win.set_p3_avatar(circular_placeholder_image(
+        [0x06, 0xb6, 0xd4],
+        [0x0f, 0x76, 0x6e],
+        108,
+        ring,
+    ));
     win.set_p3_name(SharedString::from("Player 3"));
     win.set_p3_present(true);
     win.set_p4_present(false);
 
-    let demo_choices: Vec<AvatarChoiceItem> = AVATAR_PRESETS
-        .iter()
-        .map(|p| AvatarChoiceItem {
-            label: SharedString::from(p.label),
-            sublabel: SharedString::from("内置预设"),
-            preview: circular_preset_image(p, 156, ring),
-        })
-        .collect();
-    win.set_avatar_choices(ModelRc::from(Rc::new(VecModel::from(demo_choices))));
+    let demo_steam_accounts = vec![
+        SteamAccountItem {
+            persona_name: SharedString::from("DeckPlayer"),
+            sublabel: SharedString::from("最近使用的 Steam 账号"),
+            avatar: self_img.clone(),
+            most_recent: true,
+        },
+        SteamAccountItem {
+            persona_name: SharedString::from("GuestAccount"),
+            sublabel: SharedString::from("账号：guest_steam"),
+            avatar: circular_placeholder_image([0x3b, 0x82, 0xf6], [0x1e, 0x3a, 0x8a], 148, ring),
+            most_recent: false,
+        },
+    ];
+    win.set_steam_accounts(ModelRc::from(Rc::new(VecModel::from(demo_steam_accounts))));
 
     let mut buffer = vec![Rgb8Pixel::new(0, 0, 0); 1280 * 800];
     let mut capture = |filename: &str| -> Result<()> {
@@ -749,10 +682,10 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     capture("10_nickname_modal.png")?;
     win.set_show_name_modal(false);
 
-    win.set_avatar_picker_focus(8);
-    win.set_show_avatar_modal(true);
-    capture("11_avatar_picker_modal.png")?;
-    win.set_show_avatar_modal(false);
+    win.set_steam_account_focus(0);
+    win.set_show_steam_profile_modal(true);
+    capture("11_steam_profile_modal.png")?;
+    win.set_show_steam_profile_modal(false);
 
     win.set_page(5);
     win.set_show_stream_qam(true);
@@ -803,53 +736,30 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     win.set_keys_feedback_text(SharedString::from("已成功提取并保存 16 字节 gameshare-passphrase.bin（0600）"));
     capture("13_settings_keys.png")?;
 
-    // Capture GameScope-native File / Firmware Picker modal
-    win.set_file_modal_title(SharedString::from("从 NCA / 完整固件包提取 passphrase.bin"));
-    win.set_file_modal_hint(SharedString::from(
-        "支持完整固件 .zip、固件文件夹（按 X 选中当前目录）、splay Program .nca 或 ExeFS main NSO",
-    ));
-    win.set_file_modal_allow_folder(true);
-    win.set_file_modal_tab(1);
-    win.set_file_modal_path(SharedString::from("/home/deck/Downloads"));
-    let demo_files = vec![
-        FileBrowserItem {
-            label: SharedString::from(".. （返回上级目录）"),
-            sublabel: SharedString::from("/home/deck"),
-            badge: SharedString::from("上级"),
-            is_dir: true,
-            is_firmware_dir: false,
-        },
-        FileBrowserItem {
-            label: SharedString::from("Firmware 20.0.1.zip"),
-            sublabel: SharedString::from("固件压缩包 · 332.4 MB"),
-            badge: SharedString::from("ZIP"),
-            is_dir: false,
-            is_firmware_dir: false,
-        },
-        FileBrowserItem {
-            label: SharedString::from("Switch_SYSTEM_Dump"),
-            sublabel: SharedString::from("检测到 Switch 固件目录（按 A 进入 / 按 X 选中目录提取）"),
-            badge: SharedString::from("固件"),
-            is_dir: true,
-            is_firmware_dir: true,
-        },
-        FileBrowserItem {
-            label: SharedString::from("splay_program.nca"),
-            sublabel: SharedString::from("NCA 文件 · 14.8 MB"),
-            badge: SharedString::from("NCA"),
-            is_dir: false,
-            is_firmware_dir: false,
-        },
-    ];
-    win.set_file_modal_items(ModelRc::from(Rc::new(VecModel::from(demo_files))));
-    win.set_file_modal_total(4);
-    win.set_file_modal_cursor(1);
-    win.set_file_modal_focus(1);
-    win.set_show_file_modal(true);
-    capture("14_key_file_picker.png")?;
-    win.set_show_file_modal(false);
+    // Capture Gamescope First-Run Gate (Page 7)
+    win.set_is_gamescope(true);
+    win.set_page(7);
+    capture("14_gamescope_gate.png")?;
+    win.set_is_gamescope(false);
 
-    println!("rendered 16 Slint screenshots to {}", out_dir.display());
+    // Capture Desktop Mode 4-Step First-Run Onboarding Wizard (Page 8)
+    win.set_page(8);
+    win.set_transport_mode(0);
+    win.set_helper_ready(false);
+    win.set_wizard_step(0);
+    capture("15_wizard_step0_wifi.png")?;
+
+    win.set_wizard_step(1);
+    capture("16_wizard_step1_keys.png")?;
+
+    win.set_wizard_step(2);
+    capture("17_wizard_step2_profile.png")?;
+
+    win.set_app_executable_hint(SharedString::from("/home/deck/Applications/DeckShare-v0.1.0-alpha.2-x86_64.AppImage"));
+    win.set_wizard_step(3);
+    capture("18_wizard_step3_steam.png")?;
+
+    println!("rendered 19 Slint screenshots to {}", out_dir.display());
     Ok(())
 }
 
@@ -875,8 +785,17 @@ fn main() -> Result<()> {
 
     {
         let mut st = app_state.lock().unwrap();
+        st.refresh_steam_accounts(&win);
         st.sync_to_window(&win);
         st.reset_room_avatars(&win);
+        if !st.cfg.setup_completed {
+            if st.runtime.is_gamescope {
+                win.set_page(7);
+            } else {
+                win.set_wizard_step(0);
+                win.set_page(8);
+            }
+        }
     }
     win.set_clock_text(SharedString::from(read_local_clock()));
     let (bat_pct, bat_chg, bat_txt) = read_battery_status();
@@ -1231,7 +1150,7 @@ fn main() -> Result<()> {
 
             let iface = st.current_adapter().iface.clone();
             let allow_no_eth = st.cfg.allow_no_ethernet;
-            let cli = find_deckshare_cli();
+            let cli = locate_deckshare_cli(&st.runtime);
             let mut cmd = Command::new(&cli);
             cmd.args(["play", "-i", &iface])
                 .arg("--video-socket")
@@ -1583,37 +1502,179 @@ fn main() -> Result<()> {
     {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
-        win.on_open_prod_keys_picker(move || {
+        win.on_set_transport_mode(move |mode| {
             let Some(w) = weak.upgrade() else { return };
             let mut st = st_ref.lock().unwrap();
-            st.open_file_picker(KeyPickerMode::ProdKeys, &w);
+            st.cfg.transport_mode = if mode == 1 {
+                TransportMode::Esp32
+            } else {
+                TransportMode::Wifi
+            };
+            let _ = st.cfg.save(&st.paths);
+            st.sync_to_window(&w);
         });
     }
 
     {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
-        win.on_open_passphrase_picker(move || {
+        win.on_install_wifi_helper(move || {
             let Some(w) = weak.upgrade() else { return };
-            let mut st = st_ref.lock().unwrap();
-            st.open_file_picker(KeyPickerMode::PassphraseBin, &w);
-        });
-    }
-
-    {
-        let st_ref = app_state.clone();
-        let weak = win.as_weak();
-        win.on_open_firmware_picker(move || {
-            let Some(w) = weak.upgrade() else { return };
-            let mut st = st_ref.lock().unwrap();
-            if !st.paths.prod_keys.is_file() {
-                w.set_keys_feedback_is_error(true);
-                w.set_keys_feedback_text(SharedString::from(
-                    "请先导入 prod.keys（需包含 header_key 与 key_area_key），再从 NCA / 固件包提取",
+            let rt = st_ref.lock().unwrap().runtime.clone();
+            if rt.is_gamescope {
+                w.set_helper_feedback_is_error(true);
+                w.set_helper_feedback_text(SharedString::from(
+                    "无线守护程序安装需要在桌面模式下打开 DeckShare 通过系统密码弹窗完成",
                 ));
                 return;
             }
-            st.open_file_picker(KeyPickerMode::FirmwareOrNca, &w);
+            if w.get_helper_installing() {
+                return;
+            }
+            w.set_helper_installing(true);
+            w.set_helper_feedback_is_error(false);
+            w.set_helper_feedback_text(SharedString::from("请在弹出的系统密码窗口中输入管理员密码……"));
+            let st_bg = st_ref.clone();
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let res = install_wifi_helper_via_pkexec(&rt);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = weak_bg.upgrade() else { return };
+                    w.set_helper_installing(false);
+                    match res {
+                        Ok(msg) => {
+                            w.set_helper_feedback_is_error(false);
+                            w.set_helper_feedback_text(SharedString::from(msg));
+                        }
+                        Err(err) => {
+                            w.set_helper_feedback_is_error(true);
+                            w.set_helper_feedback_text(SharedString::from(err.to_string()));
+                        }
+                    }
+                    let st = st_bg.lock().unwrap();
+                    st.sync_to_window(&w);
+                });
+            });
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_import_prod_keys_dialog(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if st_ref.lock().unwrap().runtime.is_gamescope {
+                w.set_keys_feedback_is_error(true);
+                w.set_keys_feedback_text(SharedString::from(
+                    "导入密钥需在桌面模式下使用系统文件管理器进行，请切换至桌面模式打开 DeckShare",
+                ));
+                return;
+            }
+            let st_bg = st_ref.clone();
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let picked = pick_via_system_dialog(KeyPickerMode::ProdKeys, false);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(path) = picked {
+                        dispatch_key_source(path, KeyPickerMode::ProdKeys, st_bg, weak_bg);
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_import_passphrase_dialog(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if st_ref.lock().unwrap().runtime.is_gamescope {
+                w.set_keys_feedback_is_error(true);
+                w.set_keys_feedback_text(SharedString::from(
+                    "导入密钥需在桌面模式下使用系统文件管理器进行，请切换至桌面模式打开 DeckShare",
+                ));
+                return;
+            }
+            let st_bg = st_ref.clone();
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let picked = pick_via_system_dialog(KeyPickerMode::PassphraseBin, false);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(path) = picked {
+                        dispatch_key_source(path, KeyPickerMode::PassphraseBin, st_bg, weak_bg);
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_extract_firmware_file_dialog(move || {
+            let Some(w) = weak.upgrade() else { return };
+            {
+                let st = st_ref.lock().unwrap();
+                if st.runtime.is_gamescope {
+                    w.set_keys_feedback_is_error(true);
+                    w.set_keys_feedback_text(SharedString::from(
+                        "提取固件密钥需在桌面模式下使用系统文件管理器进行，请切换至桌面模式打开 DeckShare",
+                    ));
+                    return;
+                }
+                if !st.paths.prod_keys.is_file() {
+                    w.set_keys_feedback_is_error(true);
+                    w.set_keys_feedback_text(SharedString::from(
+                        "请先导入 prod.keys（需包含 header_key 与 key_area_key），再从 NCA / 固件包提取",
+                    ));
+                    return;
+                }
+            }
+            let st_bg = st_ref.clone();
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let picked = pick_via_system_dialog(KeyPickerMode::FirmwareOrNca, false);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(path) = picked {
+                        dispatch_key_source(path, KeyPickerMode::FirmwareOrNca, st_bg, weak_bg);
+                    }
+                });
+            });
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_extract_firmware_dir_dialog(move || {
+            let Some(w) = weak.upgrade() else { return };
+            {
+                let st = st_ref.lock().unwrap();
+                if st.runtime.is_gamescope {
+                    w.set_keys_feedback_is_error(true);
+                    w.set_keys_feedback_text(SharedString::from(
+                        "选择固件文件夹需在桌面模式下使用系统文件管理器进行，请切换至桌面模式打开 DeckShare",
+                    ));
+                    return;
+                }
+                if !st.paths.prod_keys.is_file() {
+                    w.set_keys_feedback_is_error(true);
+                    w.set_keys_feedback_text(SharedString::from(
+                        "请先导入 prod.keys（需包含 header_key 与 key_area_key），再从固件目录提取",
+                    ));
+                    return;
+                }
+            }
+            let st_bg = st_ref.clone();
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let picked = pick_via_system_dialog(KeyPickerMode::FirmwareOrNca, true);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(path) = picked {
+                        dispatch_key_source(path, KeyPickerMode::FirmwareOrNca, st_bg, weak_bg);
+                    }
+                });
+            });
         });
     }
 
@@ -1635,85 +1696,71 @@ fn main() -> Result<()> {
     {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
-        win.on_file_modal_switch_tab(move |tab| {
+        win.on_register_steam_shortcut(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let rt = st_ref.lock().unwrap().runtime.clone();
+            match register_in_steam_shortcut(&rt) {
+                Ok(msg) => {
+                    w.set_steam_shortcut_is_error(false);
+                    w.set_steam_shortcut_feedback(SharedString::from(msg));
+                }
+                Err(err) => {
+                    w.set_steam_shortcut_is_error(true);
+                    w.set_steam_shortcut_feedback(SharedString::from(err.to_string()));
+                }
+            }
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_finish_onboarding(move |add_to_steam| {
+            let Some(w) = weak.upgrade() else { return };
+            if add_to_steam {
+                let rt = st_ref.lock().unwrap().runtime.clone();
+                match register_in_steam_shortcut(&rt) {
+                    Ok(msg) => {
+                        w.set_steam_shortcut_is_error(false);
+                        w.set_steam_shortcut_feedback(SharedString::from(msg));
+                    }
+                    Err(err) => {
+                        w.set_steam_shortcut_is_error(true);
+                        w.set_steam_shortcut_feedback(SharedString::from(err.to_string()));
+                        return;
+                    }
+                }
+            }
+            let mut st = st_ref.lock().unwrap();
+            st.cfg.setup_completed = true;
+            let _ = st.cfg.save(&st.paths);
+            st.sync_to_window(&w);
+            w.set_page(0);
+            w.set_home_focus(0);
+        });
+    }
+
+    {
+        let st_ref = app_state.clone();
+        let weak = win.as_weak();
+        win.on_restart_onboarding(move || {
             let Some(w) = weak.upgrade() else { return };
             let mut st = st_ref.lock().unwrap();
-            st.switch_file_picker_tab(tab, &w);
-        });
-    }
-
-    {
-        let st_ref = app_state.clone();
-        let weak = win.as_weak();
-        win.on_file_modal_activate(move |visible_idx| {
-            let Some(w) = weak.upgrade() else { return };
-            let action = {
-                let mut st = st_ref.lock().unwrap();
-                let abs_idx = st.picker_window_start + visible_idx.max(0) as usize;
-                let Some(entry) = st.picker_entries.get(abs_idx).cloned() else {
-                    return;
-                };
-                st.picker_cursor = abs_idx;
-                let mode = st.picker_mode;
-                if entry.is_dir {
-                    // In Auto-Discovery tab, clicking a detected firmware directory extracts it directly!
-                    if st.picker_tab == 0 && entry.is_firmware_dir && mode.allows_folder_selection() {
-                        Some((entry.path, mode))
-                    } else {
-                        st.enter_file_picker_dir(entry.path, &w);
-                        None
-                    }
-                } else {
-                    Some((entry.path, mode))
-                }
-            };
-            if let Some((path, mode)) = action {
-                dispatch_key_source(path, mode, st_ref.clone(), weak.clone());
+            if st.runtime.is_gamescope {
+                w.set_page(7);
+                return;
             }
+            st.refresh_adapters();
+            st.refresh_steam_accounts(&w);
+            st.sync_to_window(&w);
+            w.set_wizard_step(0);
+            w.set_page(8);
         });
     }
 
     {
-        let st_ref = app_state.clone();
-        let weak = win.as_weak();
-        win.on_file_modal_use_current_dir(move || {
-            let action = {
-                let st = st_ref.lock().unwrap();
-                if !st.picker_mode.allows_folder_selection() {
-                    return;
-                }
-                // If focused entry is a detected firmware subdirectory, extract that; else extract current dir
-                if let Some(entry) = st.picker_entries.get(st.picker_cursor)
-                    && entry.is_firmware_dir
-                {
-                    Some((entry.path.clone(), st.picker_mode))
-                } else if st.picker_tab != 0 {
-                    Some((st.picker_dir.clone(), st.picker_mode))
-                } else {
-                    None
-                }
-            };
-            if let Some((path, mode)) = action {
-                dispatch_key_source(path, mode, st_ref.clone(), weak.clone());
-            }
-        });
-    }
-
-    {
-        let st_ref = app_state.clone();
-        let weak = win.as_weak();
-        win.on_file_modal_open_system_picker(move |pick_dir| {
-            let mode = st_ref.lock().unwrap().picker_mode;
-            let st_bg = st_ref.clone();
-            let weak_bg = weak.clone();
-            std::thread::spawn(move || {
-                let picked = pick_via_system_dialog(mode, pick_dir);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(path) = picked {
-                        dispatch_key_source(path, mode, st_bg, weak_bg);
-                    }
-                });
-            });
+        win.on_quit_app(move || {
+            let _ = slint::quit_event_loop();
         });
     }
 
@@ -1747,25 +1794,15 @@ fn main() -> Result<()> {
             let Some(w) = weak.upgrade() else { return };
             let persona = {
                 let st = st_ref.lock().unwrap();
-                st.steam_profile
-                    .as_ref()
+                st.steam_accounts
+                    .first()
                     .and_then(|p| p.persona_name.clone())
             };
             let Some(raw) = persona else {
                 w.set_name_modal_error(SharedString::from("未读取到本机 Steam 账号昵称"));
                 return;
             };
-            // Truncate safely on UTF-8 char boundaries to <= 32 bytes if needed.
-            let mut safe = String::new();
-            for ch in raw.trim().chars() {
-                if ch.is_control() {
-                    continue;
-                }
-                if safe.len() + ch.len_utf8() > profile::MAX_NAME_BYTES {
-                    break;
-                }
-                safe.push(ch);
-            }
+            let safe = sanitize_persona_name(&raw);
             w.set_draft_player_name(SharedString::from(safe.as_str()));
             w.invoke_save_player_name(SharedString::from(safe));
         });
@@ -1779,28 +1816,38 @@ fn main() -> Result<()> {
             let trimmed = raw_name.trim().to_owned();
             if trimmed.is_empty() {
                 w.set_name_modal_error(SharedString::from("昵称不能为空"));
+                w.set_profile_feedback_is_error(true);
+                w.set_profile_feedback_text(SharedString::from("昵称不能为空"));
                 return;
             }
             if trimmed.len() > profile::MAX_NAME_BYTES {
-                w.set_name_modal_error(SharedString::from(format!(
+                let msg = format!(
                     "昵称过长（当前 {} 字节，最多 {} 字节）",
                     trimmed.len(),
                     profile::MAX_NAME_BYTES
-                )));
+                );
+                w.set_name_modal_error(SharedString::from(msg.as_str()));
+                w.set_profile_feedback_is_error(true);
+                w.set_profile_feedback_text(SharedString::from(msg));
                 return;
             }
             if let Err(err) = profile::validate_name(&trimmed) {
-                w.set_name_modal_error(SharedString::from(format!("昵称不可用：{err}")));
+                let msg = format!("昵称不可用：{err}");
+                w.set_name_modal_error(SharedString::from(msg.as_str()));
+                w.set_profile_feedback_is_error(true);
+                w.set_profile_feedback_text(SharedString::from(msg));
                 return;
             }
             let mut st = st_ref.lock().unwrap();
-            st.cfg.profile.display_name = trimmed;
+            st.cfg.profile.display_name = trimmed.clone();
             if let Err(err) = st.cfg.save(&st.paths) {
                 w.set_name_modal_error(SharedString::from(format!("保存失败：{err}")));
                 return;
             }
             st.sync_to_window(&w);
             w.set_name_modal_error(SharedString::from(""));
+            w.set_profile_feedback_is_error(false);
+            w.set_profile_feedback_text(SharedString::from(format!("已保存昵称：{trimmed}")));
             w.set_show_name_modal(false);
         });
     }
@@ -1808,79 +1855,51 @@ fn main() -> Result<()> {
     {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
-        win.on_open_avatar_modal(move || {
+        win.on_open_steam_profile_modal(move || {
             let Some(w) = weak.upgrade() else { return };
             let mut st = st_ref.lock().unwrap();
-            st.populate_avatar_picker(&w);
-            w.set_avatar_picker_focus(0);
-            w.set_show_avatar_modal(true);
+            st.refresh_steam_accounts(&w);
+            w.set_steam_account_focus(0);
+            w.set_show_steam_profile_modal(true);
         });
     }
 
     {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
-        win.on_select_avatar_candidate(move |idx| {
+        win.on_select_steam_account(move |idx| {
             let Some(w) = weak.upgrade() else { return };
             let mut st = st_ref.lock().unwrap();
-            let Some(cand) = st.avatar_candidates.get(idx as usize).cloned() else {
+            let Some(acc) = st.steam_accounts.get(idx.max(0) as usize).cloned() else {
                 return;
             };
-            let jpeg_res = match cand.source {
-                AvatarCandidateSource::LocalFile(path) => convert_local_image_to_avatar_jpeg(&path),
-                AvatarCandidateSource::Preset(pidx) => {
-                    let preset = &AVATAR_PRESETS[pidx.min(AVATAR_PRESETS.len() - 1)];
-                    preset_to_avatar_jpeg(preset)
-                }
-            };
-            match jpeg_res {
-                Ok(jpeg) => {
-                    if let Err(err) = atomic_write_private(&st.paths.avatar_file, &jpeg, 0o600) {
-                        tracing::warn!(error = %err, "failed to save avatar file");
-                        return;
+            let mut imported_parts = Vec::new();
+            let safe_name = sanitize_persona_name(&acc.display_label());
+            if !safe_name.is_empty() && profile::validate_name(&safe_name).is_ok() {
+                st.cfg.profile.display_name = safe_name.clone();
+                imported_parts.push(format!("昵称「{safe_name}」"));
+            }
+            if let Some(av_path) = &acc.avatar_path {
+                match convert_local_image_to_avatar_jpeg(av_path) {
+                    Ok(jpeg) => {
+                        if atomic_write_private(&st.paths.avatar_file, &jpeg, 0o600).is_ok() {
+                            st.cfg.profile.custom_avatar = true;
+                            imported_parts.push("头像".to_owned());
+                        }
                     }
-                    st.cfg.profile.custom_avatar = true;
-                    let _ = st.cfg.save(&st.paths);
-                    st.sync_to_window(&w);
-                    w.set_show_avatar_modal(false);
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to convert selected avatar image");
+                    Err(err) => {
+                        tracing::warn!(error = %err, "failed to convert selected Steam account avatar");
+                    }
                 }
             }
-        });
-    }
-
-    {
-        let st_ref = app_state.clone();
-        let weak = win.as_weak();
-        win.on_sync_steam_avatar(move || {
-            let Some(w) = weak.upgrade() else { return };
-            let mut st = st_ref.lock().unwrap();
-            st.steam_profile = discover_local_steam_profile();
-            let Some(av_path) = st
-                .steam_profile
-                .as_ref()
-                .and_then(|p| p.avatar_path.clone())
-            else {
-                tracing::warn!("local Steam avatar cache not found");
-                return;
-            };
-            match convert_local_image_to_avatar_jpeg(&av_path) {
-                Ok(jpeg) => {
-                    if let Err(err) = atomic_write_private(&st.paths.avatar_file, &jpeg, 0o600) {
-                        tracing::warn!(error = %err, "failed to save synced Steam avatar");
-                        return;
-                    }
-                    st.cfg.profile.custom_avatar = true;
-                    let _ = st.cfg.save(&st.paths);
-                    st.sync_to_window(&w);
-                    w.set_show_avatar_modal(false);
-                }
-                Err(err) => {
-                    tracing::warn!(error = %err, "failed to convert synced Steam avatar");
-                }
-            }
+            let _ = st.cfg.save(&st.paths);
+            st.sync_to_window(&w);
+            w.set_profile_feedback_is_error(false);
+            w.set_profile_feedback_text(SharedString::from(format!(
+                "已从 Steam 账号导入：{}",
+                imported_parts.join(" 与 ")
+            )));
+            w.set_show_steam_profile_modal(false);
         });
     }
 
@@ -1888,6 +1907,14 @@ fn main() -> Result<()> {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
         win.on_pick_avatar_file(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if st_ref.lock().unwrap().runtime.is_gamescope {
+                w.set_profile_feedback_is_error(true);
+                w.set_profile_feedback_text(SharedString::from(
+                    "选择自定义头像图片需在桌面模式下使用系统文件管理器进行",
+                ));
+                return;
+            }
             let st_bg = st_ref.clone();
             let weak_bg = weak.clone();
             std::thread::spawn(move || {
@@ -1903,16 +1930,26 @@ fn main() -> Result<()> {
                             if let Err(err) =
                                 atomic_write_private(&st.paths.avatar_file, &jpeg, 0o600)
                             {
-                                tracing::warn!(error = %err, "failed to save picked avatar file");
+                                w.set_profile_feedback_is_error(true);
+                                w.set_profile_feedback_text(SharedString::from(format!(
+                                    "保存头像失败：{err}"
+                                )));
                                 return;
                             }
                             st.cfg.profile.custom_avatar = true;
                             let _ = st.cfg.save(&st.paths);
                             st.sync_to_window(&w);
-                            w.set_show_avatar_modal(false);
+                            w.set_profile_feedback_is_error(false);
+                            w.set_profile_feedback_text(SharedString::from(
+                                "已导入自定义头像（自动裁切为 180×180 圆形）",
+                            ));
+                            w.set_show_steam_profile_modal(false);
                         }
                         Err(err) => {
-                            tracing::warn!(error = %err, "picked avatar image unsupported");
+                            w.set_profile_feedback_is_error(true);
+                            w.set_profile_feedback_text(SharedString::from(format!(
+                                "图片导入失败：{err}"
+                            )));
                         }
                     }
                 });
@@ -1930,7 +1967,9 @@ fn main() -> Result<()> {
             st.cfg.profile.custom_avatar = false;
             let _ = st.cfg.save(&st.paths);
             st.sync_to_window(&w);
-            w.set_show_avatar_modal(false);
+            w.set_profile_feedback_is_error(false);
+            w.set_profile_feedback_text(SharedString::from("已恢复默认头像"));
+            w.set_show_steam_profile_modal(false);
         });
     }
 
@@ -1991,14 +2030,9 @@ fn main() -> Result<()> {
     // Unified gamepad + keyboard navigation handlers
     // Settings uses authentic SteamOS 2-level Left/Right hierarchy (pane 0 = sidebar, pane 1 = cards)
     {
-        let st_ref = app_state.clone();
         let weak = win.as_weak();
         win.on_navigate_up(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                st_ref.lock().unwrap().move_file_picker(-1, &w);
-                return;
-            }
             if w.get_show_dropdown_modal() {
                 let count = w.get_dropdown_options().row_count() as i32;
                 if count > 0 {
@@ -2007,18 +2041,10 @@ fn main() -> Result<()> {
                 return;
             }
             if w.get_show_howto_modal() || w.get_show_name_modal() { return; }
-            if w.get_show_avatar_modal() {
-                let f = w.get_avatar_picker_focus();
-                let has_steam = w.get_has_steam_avatar();
-                let next = match f {
-                    0..=3 => if has_steam { 8 } else { 9 },
-                    4..=7 => f - 4,
-                    8 => 4,
-                    9 => 5,
-                    10 => 6,
-                    _ => 7,
-                };
-                w.set_avatar_picker_focus(next);
+            if w.get_show_steam_profile_modal() {
+                let acc_count = w.get_steam_accounts().row_count() as i32;
+                let total = acc_count + 3;
+                w.set_steam_account_focus((w.get_steam_account_focus() + total - 1) % total);
                 return;
             }
             match w.get_page() {
@@ -2039,14 +2065,9 @@ fn main() -> Result<()> {
         });
     }
     {
-        let st_ref = app_state.clone();
         let weak = win.as_weak();
         win.on_navigate_down(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                st_ref.lock().unwrap().move_file_picker(1, &w);
-                return;
-            }
             if w.get_show_dropdown_modal() {
                 let count = w.get_dropdown_options().row_count() as i32;
                 if count > 0 {
@@ -2055,18 +2076,10 @@ fn main() -> Result<()> {
                 return;
             }
             if w.get_show_howto_modal() || w.get_show_name_modal() { return; }
-            if w.get_show_avatar_modal() {
-                let f = w.get_avatar_picker_focus();
-                let has_steam = w.get_has_steam_avatar();
-                let next = match f {
-                    0..=3 => f + 4,
-                    4 => if has_steam { 8 } else { 9 },
-                    5 => 9,
-                    6 => 10,
-                    7 => 11,
-                    _ => 0,
-                };
-                w.set_avatar_picker_focus(next);
+            if w.get_show_steam_profile_modal() {
+                let acc_count = w.get_steam_accounts().row_count() as i32;
+                let total = acc_count + 3;
+                w.set_steam_account_focus((w.get_steam_account_focus() + 1) % total);
                 return;
             }
             match w.get_page() {
@@ -2090,10 +2103,6 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_navigate_left(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 3) % 4);
-                return;
-            }
             if w.get_show_dropdown_modal() { return; }
             if w.get_show_name_modal() {
                 let has_steam_name = !w.get_steam_persona_name().is_empty();
@@ -2106,20 +2115,10 @@ fn main() -> Result<()> {
                 w.set_name_modal_focus(next);
                 return;
             }
-            if w.get_show_avatar_modal() {
-                let f = w.get_avatar_picker_focus();
-                let has_steam = w.get_has_steam_avatar();
-                let next = match f {
-                    0 => 3,
-                    1..=3 => f - 1,
-                    4 => 7,
-                    5..=7 => f - 1,
-                    8 => 11,
-                    9 => if has_steam { 8 } else { 11 },
-                    10..=11 => f - 1,
-                    _ => 0,
-                };
-                w.set_avatar_picker_focus(next);
+            if w.get_show_steam_profile_modal() {
+                let acc_count = w.get_steam_accounts().row_count() as i32;
+                let total = acc_count + 3;
+                w.set_steam_account_focus((w.get_steam_account_focus() + total - 1) % total);
                 return;
             }
             if w.get_page() == 4 && w.get_settings_pane() == 1 {
@@ -2135,10 +2134,6 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_navigate_right(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 1) % 4);
-                return;
-            }
             if w.get_show_dropdown_modal() { return; }
             if w.get_show_name_modal() {
                 let has_steam_name = !w.get_steam_persona_name().is_empty();
@@ -2151,18 +2146,10 @@ fn main() -> Result<()> {
                 w.set_name_modal_focus(next);
                 return;
             }
-            if w.get_show_avatar_modal() {
-                let f = w.get_avatar_picker_focus();
-                let has_steam = w.get_has_steam_avatar();
-                let next = match f {
-                    0..=2 => f + 1,
-                    3 => 0,
-                    4..=6 => f + 1,
-                    7 => 4,
-                    8..=10 => f + 1,
-                    _ => if has_steam { 8 } else { 9 },
-                };
-                w.set_avatar_picker_focus(next);
+            if w.get_show_steam_profile_modal() {
+                let acc_count = w.get_steam_accounts().row_count() as i32;
+                let total = acc_count + 3;
+                w.set_steam_account_focus((w.get_steam_account_focus() + 1) % total);
                 return;
             }
             if w.get_page() == 4 {
@@ -2180,10 +2167,6 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_confirm_action(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                w.invoke_file_modal_activate(w.get_file_modal_focus());
-                return;
-            }
             if w.get_show_dropdown_modal() {
                 let idx = w.get_dropdown_focus();
                 w.invoke_select_dropdown_option(idx);
@@ -2205,14 +2188,17 @@ fn main() -> Result<()> {
                 }
                 return;
             }
-            if w.get_show_avatar_modal() {
-                let f = w.get_avatar_picker_focus();
-                match f {
-                    0..=7 => w.invoke_select_avatar_candidate(f),
-                    8 => w.invoke_sync_steam_avatar(),
-                    9 => w.invoke_pick_avatar_file(),
-                    10 => w.invoke_reset_default_avatar(),
-                    _ => w.set_show_avatar_modal(false),
+            if w.get_show_steam_profile_modal() {
+                let acc_count = w.get_steam_accounts().row_count() as i32;
+                let f = w.get_steam_account_focus();
+                if f < acc_count {
+                    w.invoke_select_steam_account(f);
+                } else if f == acc_count {
+                    w.invoke_pick_avatar_file();
+                } else if f == acc_count + 1 {
+                    w.invoke_reset_default_avatar();
+                } else {
+                    w.set_show_steam_profile_modal(false);
                 }
                 return;
             }
@@ -2236,30 +2222,32 @@ fn main() -> Result<()> {
                             (0, 0) => w.invoke_open_adapter_dropdown(),
                             (0, 1) => w.invoke_rescan_adapters(),
                             (0, 2) => w.invoke_toggle_ethernet_guard(),
+                            (0, 4) => w.invoke_install_wifi_helper(),
                             (1, 0) => w.invoke_open_slot_model_dropdown(),
                             (1, 2) => w.invoke_toggle_nintendo_abxy(),
                             (1, 4) => w.invoke_open_slot_color_dropdown(),
                             (1, 5) => w.invoke_open_deadzone_dropdown(),
                             (2, 0) => w.invoke_open_name_modal(),
-                            (2, 1) => w.invoke_open_avatar_modal(),
+                            (2, 1) => w.invoke_open_steam_profile_modal(),
                             (2, 2) => {
                                 w.set_settings_tab(3);
                                 w.set_settings_row(0);
                             }
                             (2, 3) => w.invoke_open_config_dir(),
-                            (3, 0) => w.invoke_open_prod_keys_picker(),
-                            (3, 1) => w.invoke_open_passphrase_picker(),
+                            (3, 0) => w.invoke_import_prod_keys_dialog(),
+                            (3, 1) => w.invoke_import_passphrase_dialog(),
                             (3, 2) => {
                                 if w.get_keys_extracting() {
                                     w.invoke_cancel_key_extraction();
                                 } else {
-                                    w.invoke_open_firmware_picker();
+                                    w.invoke_extract_firmware_file_dialog();
                                 }
                             }
                             (3, 3) => w.invoke_open_keys_dir(),
                             (4, 0) => w.invoke_toggle_theme(),
-                            (4, 1) => w.invoke_install_decky_plugin(),
-                            (4, 2) => {
+                            (4, 1) => w.invoke_register_steam_shortcut(),
+                            (4, 2) => w.invoke_restart_onboarding(),
+                            (4, 3) => {
                                 w.set_page(5);
                                 w.set_show_stream_qam(true);
                                 w.set_qam_focus(0);
@@ -2279,6 +2267,7 @@ fn main() -> Result<()> {
                     0 => w.invoke_start_receive(),
                     _ => w.set_page(0),
                 },
+                7 => w.invoke_quit_app(),
                 _ => {}
             }
         });
@@ -2287,10 +2276,6 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_back_action(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                w.set_show_file_modal(false);
-                return;
-            }
             if w.get_show_dropdown_modal() {
                 w.set_show_dropdown_modal(false);
                 return;
@@ -2303,8 +2288,8 @@ fn main() -> Result<()> {
                 w.set_show_name_modal(false);
                 return;
             }
-            if w.get_show_avatar_modal() {
-                w.set_show_avatar_modal(false);
+            if w.get_show_steam_profile_modal() {
+                w.set_show_steam_profile_modal(false);
                 return;
             }
             match w.get_page() {
@@ -2319,6 +2304,7 @@ fn main() -> Result<()> {
                 }
                 5 if w.get_show_stream_qam() => w.invoke_resume_stream(),
                 6 => w.set_page(0),
+                7 => w.invoke_quit_app(),
                 _ => {}
             }
         });
@@ -2327,10 +2313,6 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_x_action(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                w.invoke_file_modal_use_current_dir();
-                return;
-            }
             if w.get_page() == 0 {
                 w.set_page(4);
                 w.set_settings_pane(0);
@@ -2346,10 +2328,6 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         win.on_y_action(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_show_file_modal() {
-                w.invoke_file_modal_open_system_picker(false);
-                return;
-            }
             if w.get_page() == 2 {
                 w.invoke_rescan_room();
             } else if w.get_page() == 4 && w.get_settings_pane() == 1 && w.get_settings_tab() == 0 {
@@ -2375,24 +2353,10 @@ fn main() -> Result<()> {
         });
     }
     {
-        let weak = win.as_weak();
-        win.on_l1_action(move || {
-            if let Some(w) = weak.upgrade()
-                && w.get_show_file_modal()
-            {
-                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 3) % 4);
-            }
-        });
+        win.on_l1_action(move || {});
     }
     {
-        let weak = win.as_weak();
-        win.on_r1_action(move || {
-            if let Some(w) = weak.upgrade()
-                && w.get_show_file_modal()
-            {
-                w.invoke_file_modal_switch_tab((w.get_file_modal_tab() + 1) % 4);
-            }
-        });
+        win.on_r1_action(move || {});
     }
 
     // Spawn Linux joydev gamepad navigator thread
