@@ -10,16 +10,28 @@
 
 ## Quick Start
 
-### 1. One-Command Install (Steam Deck & Linux)
+### 1. One-Command Prebuilt Install (Recommended for Steam Deck — No Rust Needed!)
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/mdogwoop/DeckShare/main/install.sh | bash
+```
+
+Or download a prebuilt archive from [GitHub Releases](https://github.com/mdogwoop/DeckShare/releases) and run `./install.sh` inside the extracted folder.
+
+To install a specific pre-release version or build directly from source:
+
+```bash
+# Install a specific release tag from GitHub Releases
+curl -fsSL https://raw.githubusercontent.com/mdogwoop/DeckShare/main/install.sh | bash -s -- --version v0.1.0-alpha.1
+
+# Build and install from a local git clone
 git clone https://github.com/mdogwoop/DeckShare.git
 cd DeckShare
-./install.sh
+./install.sh --from-source
 ```
 
 `install.sh` automatically:
-1. Builds the Release CLI (`deckshare`), Wi-Fi helper (`deckshare-wifi-helper`), and Slint SteamOS GUI (`deckshare-gui`).
+1. Downloads and SHA-256 verifies the prebuilt `deckshare`, `deckshare-wifi-helper`, and `deckshare-gui` binaries (or builds them from source with `--from-source`).
 2. Installs user binaries into `~/.local/share/deckshare` and symlinks `~/.local/bin/{deckshare,deckshare-gui}` (never touches SteamOS's read-only `/usr`).
 3. Initializes `~/.config/deckshare` (`0700`) and runs the one-time passwordless Wi-Fi helper setup (`sudo deckshare setup install`).
 4. Registers **DeckShare** as a Non-Steam Game in Steam Gaming Mode and writes a `.desktop` entry.
@@ -27,8 +39,9 @@ cd DeckShare
 Useful installer flags:
 ```bash
 ./install.sh --help                  # Show all options
+./install.sh --from-release          # Download latest GitHub Release (falls back to prerelease)
+./install.sh --version v0.1.0-alpha.1 # Install a specific GitHub Release tag
 ./install.sh --dry-run               # Preview actions without modifying files
-./install.sh --no-build              # Install already-compiled release binaries
 ./install.sh --cli-only --skip-sudo  # Unprivileged CLI-only install
 ./install.sh --with-decky            # Also install optional Decky Loader plugin
 ./install.sh --uninstall             # Clean uninstall (preserves ~/.config/deckshare keys)
