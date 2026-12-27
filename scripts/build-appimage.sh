@@ -141,8 +141,9 @@ mkdir -p "$OUT_DIR"
 OUT_FILE="$OUT_DIR/DeckShare-${VERSION}-${ARCH}.AppImage"
 SHA_FILE="${OUT_FILE}.sha256"
 
-cat "$RUNTIME_CACHE" "$SQUASH" > "$OUT_FILE"
-chmod 0755 "$OUT_FILE"
+cat "$RUNTIME_CACHE" "$SQUASH" > "${OUT_FILE}.tmp"
+chmod 0755 "${OUT_FILE}.tmp"
+mv -f "${OUT_FILE}.tmp" "$OUT_FILE"
 (cd "$OUT_DIR" && sha256sum "$(basename "$OUT_FILE")" > "$(basename "$SHA_FILE")")
 
 echo "[AppImage] Built successfully:"

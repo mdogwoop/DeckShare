@@ -10,6 +10,10 @@ description = "DeckShare Steam Deck Gamescope / Big Picture GUI built with Slint
 name = "deckshare-gui"
 path = "src/main.rs"
 
+# GPU acceleration note (online build / CI):
+# Add "renderer-femtovg" (pure-Rust OpenGL/GLES GPU) or "renderer-femtovg-wgpu" (pure-Rust Vulkan/WGPU)
+# alongside "renderer-software" in slint features below (zero C/C++ compiler required; auto-falls back to software).
+
 [dependencies]
 anyhow.workspace = true
 deckshare-core = { path = "../deckshare-core" }

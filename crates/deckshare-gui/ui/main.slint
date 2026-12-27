@@ -79,6 +79,7 @@ export component DeckShareWindow inherits Window {
     in-out property <bool> has-steam-avatar: false;
     in-out property <bool> custom-avatar-enabled: false;
     in-out property <image> self-avatar;
+    in-out property <image> self-avatar-small;
     in-out property <image> host-avatar;
     in-out property <image> room-cover;
     in-out property <bool> has-room-cover: false;
@@ -305,7 +306,7 @@ export component DeckShareWindow inherits Window {
                     alignment: center;
                     AvatarCircle {
                         diameter: 30px;
-                        avatar-image: self-avatar;
+                        avatar-image: self-avatar-small;
                     }
                 }
             }
@@ -897,7 +898,7 @@ export component DeckShareWindow inherits Window {
                 }
 
                 Text { text: clock-text; color: Theme.text-primary; font-size: 19px; font-weight: 600; vertical-alignment: center; }
-                VerticalLayout { alignment: center; AvatarCircle { diameter: 36px; avatar-image: self-avatar; } }
+                VerticalLayout { alignment: center; AvatarCircle { diameter: 36px; avatar-image: self-avatar-small; } }
             }
 
             // Big SteamOS category heading (28px bold, matching real "系统")

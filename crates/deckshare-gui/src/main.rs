@@ -269,7 +269,9 @@ impl AppState {
     fn refresh_self_avatar(&self, win: &DeckShareWindow) {
         let ring = Some([0xdc, 0xde, 0xdf, 0xff]);
         let img = load_self_circular_avatar(&self.paths.avatar_file, 144, ring);
+        let img_small = load_self_circular_avatar(&self.paths.avatar_file, 64, ring);
         win.set_self_avatar(img);
+        win.set_self_avatar_small(img_small);
         win.set_custom_avatar_enabled(self.cfg.profile.custom_avatar && self.paths.avatar_file.is_file());
         let primary_steam = self.steam_accounts.first();
         win.set_has_steam_avatar(
@@ -585,7 +587,11 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     let self_img = circular_image_from_bytes(DEFAULT_AVATAR_JPEG, 144, ring).unwrap_or_else(|| {
         circular_placeholder_image([0x1a, 0x9f, 0xff], [0x0f, 0x4c, 0x81], 144, ring)
     });
+    let self_img_small = circular_image_from_bytes(DEFAULT_AVATAR_JPEG, 64, ring).unwrap_or_else(|| {
+        circular_placeholder_image([0x1a, 0x9f, 0xff], [0x0f, 0x4c, 0x81], 64, ring)
+    });
     win.set_self_avatar(self_img.clone());
+    win.set_self_avatar_small(self_img_small);
     win.set_host_avatar(circular_placeholder_image(
         [0xe6, 0x00, 0x12],
         [0x99, 0x1b, 0x1b],

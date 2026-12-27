@@ -201,7 +201,7 @@ pub fn mask_circle_rgba(
 
     let mut out = RgbaImage::new(size, size);
     let center = (size as f32 - 1.0) * 0.5;
-    let outer_r = (size as f32) * 0.5 - 0.5;
+    let outer_r = (size as f32) * 0.5 - 1.0;
     let inner_ring_r = (outer_r - ring_width_px.max(0.0)).max(0.0);
 
     for y in 0..size {
@@ -210,9 +210,11 @@ pub fn mask_circle_rgba(
             let dy = y as f32 - center;
             let dist = (dx * dx + dy * dy).sqrt();
 
-            let outer_cov = (outer_r + 0.5 - dist).clamp(0.0, 1.0);
+            let t_edge = ((outer_r + 0.75 - dist) / 1.5).clamp(0.0, 1.0);
+            let outer_cov = t_edge * t_edge * (3.0 - 2.0 * t_edge);
             if outer_cov <= 0.0 {
-                out.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                let bg = ring_rgba.unwrap_or([220, 222, 223, 0]);
+                out.put_pixel(x, y, Rgba([bg[0], bg[1], bg[2], 0]));
                 continue;
             }
 
