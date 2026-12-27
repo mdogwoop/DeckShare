@@ -201,6 +201,8 @@ pub struct VideoConfig {
     pub height: u32,
     pub receive_kbps: u32,
     pub hw_decode: bool,
+    /// Stable sysfs device key. None selects the first available GPU.
+    pub decode_device: Option<String>,
 }
 
 impl Default for VideoConfig {
@@ -210,6 +212,7 @@ impl Default for VideoConfig {
             height: 540,
             receive_kbps: 1400,
             hw_decode: true,
+            decode_device: None,
         }
     }
 }
@@ -562,6 +565,14 @@ mod tests {
     }
 
     #[test]
+    fn decoder_settings_preserve_legacy_software_mode() {
+        let legacy: VideoConfig = toml::from_str("hw_decode = false").unwrap();
+        assert!(!legacy.hw_decode && legacy.decode_device.is_none());
+        let automatic: VideoConfig = toml::from_str("").unwrap();
+        assert!(automatic.hw_decode && automatic.decode_device.is_none());
+    }
+
+    #[test]
     fn config_round_trip_and_key_import() {
         let paths = temp_paths("rt");
         paths.ensure_initialized().unwrap();
@@ -572,10 +583,12 @@ mod tests {
         cfg.profile.display_name = "SteamDeck".into();
         cfg.video.width = 1280;
         cfg.video.height = 720;
+        cfg.video.decode_device = Some("0000:01:00.0".into());
         cfg.save(&paths).unwrap();
 
         let loaded = AppConfig::load(&paths).unwrap();
         assert!(loaded.setup_completed);
+        assert_eq!(loaded.video.decode_device, cfg.video.decode_device);
         assert_eq!(loaded.transport_mode, TransportMode::Esp32);
         assert_eq!(loaded.default_interface.as_deref(), Some("wlp4s0"));
         assert_eq!(loaded.profile.display_name, "SteamDeck");

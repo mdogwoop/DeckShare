@@ -37,13 +37,12 @@ pub fn list_profiles(paths: &AppPaths) -> Result<Vec<String>> {
 pub fn load_profile(paths: &AppPaths, name: &str) -> Result<ControllerProfile> {
     validate_profile_name(name)?;
     let path = paths.controller_profiles_dir.join(format!("{name}.toml"));
-    if !path.exists() {
-        let mut p = ControllerProfile::default();
-        p.name = name.to_owned();
-        return Ok(p);
-    }
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("failed to read controller profile {}", path.display()))?;
+    let text = match fs::read_to_string(&path) {
+        Err(e) if name == "default" && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ControllerProfile::default());
+        }
+        result => result.with_context(|| format!("failed to read controller profile {}", path.display()))?,
+    };
     let mut profile: ControllerProfile = toml::from_str(&text)
         .with_context(|| format!("failed to parse controller profile {}", path.display()))?;
     profile.name = name.to_owned();
@@ -59,6 +58,16 @@ pub fn save_profile(paths: &AppPaths, profile: &ControllerProfile) -> Result<()>
         .controller_profiles_dir
         .join(format!("{}.toml", profile.name));
     let body = toml::to_string_pretty(profile)?;
+    let backup = path.with_extension("toml.pre-remap");
+    if path.try_exists()? {
+        let old = fs::read_to_string(&path)?;
+        let doc: toml::Value = toml::from_str(&old)?;
+        ensure!(doc.get("mapping_version").is_none_or(|v|v.as_integer()==Some(1)),
+                "cannot overwrite newer controller profile");
+        if doc.get("mapping_version").is_none() && !backup.try_exists()? {
+            atomic_write_private(&backup, old.as_bytes(), 0o600)?;
+        }
+    }
     atomic_write_private(&path, body.as_bytes(), 0o600)
 }
 
@@ -86,6 +95,16 @@ mod tests {
         let paths = AppPaths::from_root(dir.clone());
         paths.ensure_initialized().unwrap();
 
+        assert_eq!(load_profile(&paths, "default").unwrap().name, "default");
+        assert!(load_profile(&paths, "party-4p").is_err());
+        let path = paths.controller_profiles_dir.join("default.toml");
+        let legacy = "name = 'default'\n[slots.p1.button_overrides]\na = 304\n";
+        fs::write(&path, legacy).unwrap();
+        let migrated = load_profile(&paths,"default").unwrap();
+        save_profile(&paths,&migrated).unwrap();
+        save_profile(&paths,&migrated).unwrap();
+        assert_eq!(fs::read_to_string(path.with_extension("toml.pre-remap")).unwrap(),legacy);
+        assert_eq!(load_profile(&paths,"default").unwrap().slot(SlotId::P1).button_overrides.len(),1);
         let mut p = ControllerProfile::default();
         p.name = "party-4p".into();
         for s in [SlotId::P1, SlotId::P2, SlotId::P3, SlotId::P4] {
@@ -101,6 +120,7 @@ mod tests {
         assert_eq!(loaded.enabled_slots().len(), 4);
         delete_profile(&paths, "party-4p").unwrap();
 
+        assert!(load_profile(&paths, "party-4p").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

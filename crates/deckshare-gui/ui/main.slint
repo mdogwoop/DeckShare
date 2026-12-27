@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { EdenProControllerPreview } from "eden_pro_controller.slint";
 import {
     DeckLetterGlyph,
     DeckMenuGlyph,
@@ -16,6 +17,7 @@ import {
     SteamBatteryIcon,
     AvatarCircle,
     LoadingSpinner,
+    MapBindTile,
 } from "components.slint";
 
 export struct SteamAccountItem {
@@ -165,6 +167,8 @@ export component DeckShareWindow inherits Window {
     callback accept-room();
     callback rescan-room();
     callback leave-room();
+    in-out property <string> decoder-label: "自动选择";
+    callback open-device-picker(bool);
     callback open-adapter-dropdown();
     callback rescan-adapters();
     callback toggle-ethernet-guard();
@@ -213,10 +217,76 @@ export component DeckShareWindow inherits Window {
     callback l1-action();
     callback r1-action();
 
-    FocusScope {
+    in-out property <bool> map-open;
+    in-out property <int> map-index;
+    in-out property <int> map-mode;
+    in-out property <int> map-choice;
+    in-out property <string> map-title;
+    in-out property <string> map-info;
+    in-out property <string> map-prompt;
+    in-out property <[string]> map-names;
+    in-out property <[string]> map-values;
+    in-out property <[bool]> map-lit;
+    in-out property <[float]> map-axes;
+    in-out property <[string]> map-options;
+    in-out property <bool> map-motion-available: false;
+    in-out property <string> map-cube-path: "";
+    callback open-mapper();
+    callback map-command(string);
+    callback map-key(string,bool);
+    callback map-move(int,int);
+    callback map-pick(int);
+    changed map-open => { keys.focus(); }
+    callback edit-input();
+    callback pad-key(string, bool);
+    callback pad-move(int, int);
+    callback clear-pad();
+    in-out property <bool> keyboard-pad;
+    in-out property <bool> mouse-gyro;
+    in-out property <string> input-summary: "按键映射 · 体感 · 本地震动";
+    property <bool> playing: page == 5 && has-live-video && !show-stream-qam;
+    changed playing => { root.clear-pad(); if (playing) { keys.focus(); } }
+    keys := FocusScope {
+        focus-lost(reason) => { root.clear-pad(); if root.map-open { root.map-command("Blur"); } }
+        key-released(event) => {
+            if root.map-open { root.map-key(event.text,false); return accept; }
+            if (root.playing && (root.keyboard-pad || root.mouse-gyro)) {
+                root.pad-key(event.text, false);
+                return accept;
+            }
+            return reject;
+        }
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            if (show-dropdown-modal) {
+                if (event.text == Key.UpArrow) { root.navigate-up(); return accept; }
+                if (event.text == Key.DownArrow) { root.navigate-down(); return accept; }
+                if (event.text == Key.Return || event.text == " ") { root.confirm-action(); return accept; }
+                if (event.text == Key.Escape || event.text == Key.Backspace) { root.back-action(); return accept; }
+                return accept;
+            }
+            if root.map-open {
+                if event.text == Key.Escape { root.map-command("Escape"); }
+                else if root.map-mode == 1 || root.map-mode == 4 { root.map-key(event.text,true); }
+                else if event.text == Key.Return { root.map-command("Confirm"); }
+                else if event.text == Key.UpArrow { root.map-command("Up"); }
+                else if event.text == Key.DownArrow { root.map-command("Down"); }
+                else if event.text == Key.LeftArrow { root.map-command("Left"); }
+                else if event.text == Key.RightArrow { root.map-command("Right"); }
+                else if event.text == "x" { root.map-command("X"); }
+                else if event.text == "y" { root.map-command("Y"); }
+                else if event.text == "z" { root.map-command("L1"); }
+                else if event.text == "t" { root.map-command("R1"); }
+                else if event.text == "p" { root.map-command("Advanced"); }
+                else if event.text == "s" { root.map-command("Menu"); }
+                return accept;
+            }
+            if (root.playing && (root.keyboard-pad || root.mouse-gyro)) {
+                if (event.text == Key.Escape) { root.show-stream-qam = true; root.qam-focus = 0; }
+                else { root.pad-key(event.text, true); }
+                return accept;
+            }
             if (show-name-modal) {
                 if (event.text == Key.Escape) {
                     show-name-modal = false;
@@ -1038,11 +1108,14 @@ export component DeckShareWindow inherits Window {
 
                 SteamSettingsCard {
                     title: "输入设备";
-                    subtitle: "当前分配给该槽位的物理手柄";
+                    subtitle: "指定手柄优先，自动分配使用其余设备";
                     focused: settings-pane == 1 && settings-row == 1;
-                    activated => { settings-pane = 1; settings-row = 1; }
+                    activated => { settings-pane = 1; settings-row = 1; root.open-device-picker(false); }
 
-                    Text { text: slot-device-label; color: (settings-pane == 1 && settings-row == 1) ? Theme.text-inverse : Theme.text-body; font-size: 16px; vertical-alignment: center; }
+                    SteamDropdownBox {
+                        value: slot-device-label;
+                        row-focused: settings-pane == 1 && settings-row == 1;
+                    }
                 }
 
                 SteamSettingsCard {
@@ -1059,20 +1132,15 @@ export component DeckShareWindow inherits Window {
                 }
 
                 SteamSettingsCard {
-                    title: "系统键与背键";
-                    subtitle: "Steam Deck 实体按键对应关系";
+                    title: "按键映射、体感与震动";
+                    subtitle: input-summary;
                     focused: settings-pane == 1 && settings-row == 3;
-                    activated => { settings-pane = 1; settings-row = 3; }
-
-                    DeckMenuGlyph { cap-size: 20px; inverted: settings-pane == 1 && settings-row == 3; }
-                    Text { text: "→ (+)"; color: (settings-pane == 1 && settings-row == 3) ? Theme.text-inverse : Theme.text-body; font-size: 14px; vertical-alignment: center; }
-                    Rectangle { width: 6px; }
-                    DeckViewGlyph { inverted: settings-pane == 1 && settings-row == 3; }
-                    Text { text: "→ (-)"; color: (settings-pane == 1 && settings-row == 3) ? Theme.text-inverse : Theme.text-body; font-size: 14px; vertical-alignment: center; }
-                    Rectangle { width: 6px; }
-                    DeckBumperPill { label: "L4"; inverted: settings-pane == 1 && settings-row == 3; }
-                    DeckBumperPill { label: "R4"; inverted: settings-pane == 1 && settings-row == 3; }
-                    Text { text: "快捷菜单"; color: (settings-pane == 1 && settings-row == 3) ? Theme.text-inverse : Theme.text-body; font-size: 14px; vertical-alignment: center; }
+                    activated => { settings-pane = 1; settings-row = 3; root.open-mapper(); }
+                    SteamCardButton {
+                        label: "按键与预设";
+                        width: 160px;
+                        row-focused: settings-pane == 1 && settings-row == 3;
+                    }
                 }
 
                 SteamSettingsCard {
@@ -1511,6 +1579,17 @@ export component DeckShareWindow inherits Window {
                         row-focused: settings-pane == 1 && settings-row == 3;
                     }
                 }
+
+                SteamSettingsCard {
+                    title: "视频解码";
+                    subtitle: "下次串流生效，硬件解码失败时自动切换到软件解码";
+                    focused: settings-pane == 1 && settings-row == 4;
+                    activated => { settings-pane = 1; settings-row = 4; root.open-device-picker(true); }
+                    SteamDropdownBox {
+                        value: decoder-label;
+                        row-focused: settings-pane == 1 && settings-row == 4;
+                    }
+                }
             }
         }
     }
@@ -1535,6 +1614,19 @@ export component DeckShareWindow inherits Window {
             image-fit: contain;
         }
 
+        if root.playing && (root.keyboard-pad || root.mouse-gyro): TouchArea {
+            moved => { root.pad-move(round(self.mouse-x / 1px), round(self.mouse-y / 1px)); }
+            scroll-event(e) => {
+                    if e.delta-y != 0px { root.pad-key(e.delta-y > 0px ? "wheel_up" : "wheel_down",true); }
+                    return accept;
+                }
+                pointer-event(e) => {
+                if (e.kind == PointerEventKind.down || e.kind == PointerEventKind.up) {
+                    root.pad-key(e.button == PointerEventButton.left ? "mouse1" : e.button == PointerEventButton.right ? "mouse2" : "mouse3", e.kind == PointerEventKind.down);
+                }
+            }
+            changed has-hover => { if (!self.has-hover) { root.clear-pad(); } }
+        }
         if !has-live-video: Text {
             x: 0px;
             y: 380px;
@@ -2860,6 +2952,592 @@ export component DeckShareWindow inherits Window {
     }
 
     // =========================================================================
+    // FOOTER BAR (60px on Settings pixel-matched to real SteamOS #121317!)
+    // =========================================================================
+    if page != 5 && page != 7 && page != 8: Rectangle {
+        x: 0px;
+        y: parent.height - (page == 4 ? 60px : 52px);
+        width: 100%;
+        height: page == 4 ? 60px : 52px;
+        background: Theme.bg-footer;
+
+        Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.divider; }
+
+        HorizontalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            alignment: space-between;
+            width: 100%;
+            height: parent.height;
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 28px;
+                    DeckMiniIcon {}
+                    Text {
+                        text: page == 4 ? "Steam Deck" : ("P1 · " + p1-model-label);
+                        color: Theme.text-secondary;
+                        font-size: 15px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 24px;
+                    height: 28px;
+
+                    if page == 0: DeckLetterGlyph { key-label: "X"; text: "设置"; }
+                    if page == 0: DeckMenuGlyph { text: "玩法说明"; }
+                    if page == 2: DeckLetterGlyph { key-label: "Y"; text: "搜索其他"; }
+                    if page == 4 && settings-pane == 1 && settings-tab == 0: DeckLetterGlyph { key-label: "Y"; text: "重新检测"; }
+                    if page == 4 && settings-pane == 1 && settings-tab == 2: DeckLetterGlyph { key-label: "X"; text: "打开配置目录"; }
+                    if page == 4 && settings-pane == 1 && settings-tab == 3: DeckLetterGlyph { key-label: "X"; text: "打开密钥目录"; }
+                    if page == 0 || page == 2 || page == 4 || page == 6: DeckLetterGlyph { key-label: "A"; text: page == 2 ? "接收" : "选择"; }
+                    DeckLetterGlyph { key-label: "B"; text: page == 3 ? "退出房间" : (page == 4 && settings-pane == 1 ? "返回分类" : "返回"); }
+                }
+            }
+        }
+    }
+
+    if root.map-open: Rectangle {
+        background: Theme.bg-canvas;
+        TouchArea {}
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            spacing: 0px;
+
+            // ── Top Bar (matches DeckShare SteamOS Gaming Mode header) ──
+            Rectangle {
+                height: 56px;
+                background: Theme.bg-header;
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    spacing: 14px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 14px;
+                        alignment: start;
+                        Text {
+                            text: "按键映射";
+                            font-size: 22px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            height: 28px;
+                            y: 14px;
+                            border-radius: 14px;
+                            background: Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: root.map-title;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    color: Theme.text-body;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+                        y: 10px;
+                        height: 36px;
+
+                        Rectangle {
+                            width: 118px;
+                            height: 36px;
+                            border-radius: 6px;
+                            background: adv-btn.has-hover ? Theme.bg-control : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            Text {
+                                text: "体感与预设";
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Theme.text-primary;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            adv-btn := TouchArea { clicked => { root.map-command("Advanced"); } }
+                        }
+
+                        Rectangle {
+                            width: 96px;
+                            height: 36px;
+                            border-radius: 6px;
+                            background: apply-btn.has-hover ? #33adff : Theme.accent-blue;
+                            Text {
+                                text: "应用";
+                                font-size: 14px;
+                                font-weight: 700;
+                                color: #ffffff;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            apply-btn := TouchArea { clicked => { root.map-command("Menu"); } }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // ── Main Eden-style Symmetric Controller Mapping Workspace ──
+            Rectangle {
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 12px;
+                    padding-bottom: 10px;
+                    spacing: 18px;
+
+                    // ═══ LEFT COLUMN: Controller Model Switcher + Left Stick + D-Pad + SL/SR ═══
+                    VerticalLayout {
+                        width: 268px;
+                        spacing: 8px;
+
+                        // Controller Style Switcher Button (opens SteamOS dropdown menu)
+                        Rectangle {
+                            height: 58px;
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: model-switch-ta.has-hover ? Theme.accent-blue : Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                spacing: 8px;
+                                alignment: space-between;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    Text { text: "手柄形态"; font-size: 12px; font-weight: 600; color: Theme.text-secondary; }
+                                    Text { text: root.slot-model-label; font-size: 15px; font-weight: 700; color: Theme.text-primary; overflow: elide; }
+                                }
+                                Rectangle {
+                                    width: 28px;
+                                    height: 28px;
+                                    y: 15px;
+                                    border-radius: 6px;
+                                    background: model-switch-ta.has-hover ? Theme.accent-blue : Theme.bg-control;
+                                    Text {
+                                        text: "▾";
+                                        font-size: 15px;
+                                        font-weight: 700;
+                                        color: #ffffff;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            model-switch-ta := TouchArea {
+                                clicked => { root.open-slot-model-dropdown(); }
+                            }
+                        }
+
+                        // Left Stick Card
+                        Rectangle {
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "左摇杆"; font-size: 12px; font-weight: 700; color: Theme.text-section; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "左"; value-label: root.map-values[18]; selected: root.map-index == 18; lit: root.map-lit[18]; clicked => { root.map-pick(18); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "上"; value-label: root.map-values[20]; selected: root.map-index == 20; lit: root.map-lit[20]; clicked => { root.map-pick(20); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "下"; value-label: root.map-values[21]; selected: root.map-index == 21; lit: root.map-lit[21]; clicked => { root.map-pick(21); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "右"; value-label: root.map-values[19]; selected: root.map-index == 19; lit: root.map-lit[19]; clicked => { root.map-pick(19); } }
+                                }
+                                MapBindTile { key-label: "按下 (L3)"; value-label: root.map-values[4]; selected: root.map-index == 4; lit: root.map-lit[4]; clicked => { root.map-pick(4); } }
+                            }
+                        }
+
+                        // D-Pad Card
+                        Rectangle {
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "十字方向键"; font-size: 12px; font-weight: 700; color: Theme.text-section; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "左"; value-label: root.map-values[12]; selected: root.map-index == 12; lit: root.map-lit[12]; clicked => { root.map-pick(12); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "上"; value-label: root.map-values[13]; selected: root.map-index == 13; lit: root.map-lit[13]; clicked => { root.map-pick(13); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "下"; value-label: root.map-values[15]; selected: root.map-index == 15; lit: root.map-lit[15]; clicked => { root.map-pick(15); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "右"; value-label: root.map-values[14]; selected: root.map-index == 14; lit: root.map-lit[14]; clicked => { root.map-pick(14); } }
+                                }
+                            }
+                        }
+
+                        // Side Shoulder SL / SR Card (tucked cleanly at bottom)
+                        Rectangle {
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                alignment: start;
+                                Text { text: "侧肩键 (Joy-Con)"; font-size: 12px; font-weight: 700; color: Theme.text-section; }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "SL"; value-label: root.map-values[16]; selected: root.map-index == 16; lit: root.map-lit[16]; clicked => { root.map-pick(16); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "SR"; value-label: root.map-values[17]; selected: root.map-index == 17; lit: root.map-lit[17]; clicked => { root.map-pick(17); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // ═══ CENTER COLUMN: Shoulders + Eden Controller Graphic + Stick Gauges ═══
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 14px;
+
+                        // Top Shoulder & System Row (ZL / L | − / + | R / ZR)
+                        HorizontalLayout {
+                            spacing: 12px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: Theme.bg-card;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "ZL"; value-label: root.map-values[8]; selected: root.map-index == 8; lit: root.map-lit[8]; clicked => { root.map-pick(8); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "L"; value-label: root.map-values[6]; selected: root.map-index == 6; lit: root.map-lit[6]; clicked => { root.map-pick(6); } }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: Theme.bg-card;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "−"; value-label: root.map-values[11]; selected: root.map-index == 11; lit: root.map-lit[11]; clicked => { root.map-pick(11); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "+"; value-label: root.map-values[10]; selected: root.map-index == 10; lit: root.map-lit[10]; clicked => { root.map-pick(10); } }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                background: Theme.bg-card;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "R"; value-label: root.map-values[7]; selected: root.map-index == 7; lit: root.map-lit[7]; clicked => { root.map-pick(7); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "ZR"; value-label: root.map-values[9]; selected: root.map-index == 9; lit: root.map-lit[9]; clicked => { root.map-pick(9); } }
+                                }
+                            }
+                        }
+
+                        // Center Eden Controller Graphic + Twin Stick Gauges
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.bg-panel;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    EdenProControllerPreview {
+                                        model-label: root.slot-model-label;
+                                        joy-left-color: root.joy-left-color;
+                                        joy-right-color: root.joy-right-color;
+                                        lit: root.map-lit;
+                                        axes: root.map-axes;
+                                        selected-index: root.map-index;
+                                        motion-available: root.map-motion-available;
+                                        cube-path: root.map-cube-path;
+                                        pick(idx) => { root.map-pick(idx); }
+                                    }
+                                }
+
+                                Text {
+                                    text: root.map-info;
+                                    font-size: 13px;
+                                    color: Theme.text-secondary;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // ═══ RIGHT COLUMN: Face Buttons + Right Stick ═══
+                    VerticalLayout {
+                        width: 268px;
+                        spacing: 12px;
+
+                        // Face Buttons Card (X / A / Y / B)
+                        Rectangle {
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                Text { text: "主要按键"; font-size: 13px; font-weight: 700; color: Theme.text-section; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "X"; value-label: root.map-values[2]; selected: root.map-index == 2; lit: root.map-lit[2]; clicked => { root.map-pick(2); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "A"; value-label: root.map-values[0]; selected: root.map-index == 0; lit: root.map-lit[0]; clicked => { root.map-pick(0); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "Y"; value-label: root.map-values[3]; selected: root.map-index == 3; lit: root.map-lit[3]; clicked => { root.map-pick(3); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "B"; value-label: root.map-values[1]; selected: root.map-index == 1; lit: root.map-lit[1]; clicked => { root.map-pick(1); } }
+                                }
+                            }
+                        }
+
+                        // Right Stick Card
+                        Rectangle {
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                Text { text: "右摇杆"; font-size: 13px; font-weight: 700; color: Theme.text-section; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "左"; value-label: root.map-values[22]; selected: root.map-index == 22; lit: root.map-lit[22]; clicked => { root.map-pick(22); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "上"; value-label: root.map-values[24]; selected: root.map-index == 24; lit: root.map-lit[24]; clicked => { root.map-pick(24); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    MapBindTile { horizontal-stretch: 1; key-label: "下"; value-label: root.map-values[25]; selected: root.map-index == 25; lit: root.map-lit[25]; clicked => { root.map-pick(25); } }
+                                    MapBindTile { horizontal-stretch: 1; key-label: "右"; value-label: root.map-values[23]; selected: root.map-index == 23; lit: root.map-lit[23]; clicked => { root.map-pick(23); } }
+                                }
+                                MapBindTile { key-label: "按下 (R3)"; value-label: root.map-values[5]; selected: root.map-index == 5; lit: root.map-lit[5]; clicked => { root.map-pick(5); } }
+                            }
+                        }
+
+                        // Live Legend Card
+                        Rectangle {
+                            vertical-stretch: 1;
+                            background: Theme.bg-card;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                alignment: center;
+                                Text { text: "状态图例"; font-size: 13px; font-weight: 700; color: Theme.text-section; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Theme.accent-blue; y: 4px; }
+                                    Text { text: "蓝色高亮：当前选中键位"; font-size: 13px; color: Theme.text-body; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle { width: 10px; height: 10px; border-radius: 5px; background: Theme.status-ok; y: 4px; }
+                                    Text { text: "绿色亮起：实时检测到输入"; font-size: 13px; color: Theme.text-body; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── Bottom SteamOS Footer Bar (unified with all other DeckShare pages) ──
+            Rectangle { height: 1px; background: Theme.divider; }
+            Rectangle {
+                height: 48px;
+                background: Theme.bg-footer;
+                HorizontalLayout {
+                    padding-left: 28px;
+                    padding-right: 28px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 20px;
+                        alignment: start;
+                        Rectangle {
+                            width: 82px; height: 48px;
+                            DeckLetterGlyph { key-label: "X"; text: "清空"; }
+                            TouchArea { clicked => { root.map-command("X"); } }
+                        }
+                        Rectangle {
+                            width: 106px; height: 48px;
+                            DeckLetterGlyph { key-label: "Y"; text: "恢复默认"; }
+                            TouchArea { clicked => { root.map-command("Y"); } }
+                        }
+                        Rectangle {
+                            width: 86px; height: 48px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                DeckBumperPill { label: "L1"; y: 12px; }
+                                Text { text: "撤销"; font-size: 15px; color: Theme.text-body; vertical-alignment: center; }
+                            }
+                            TouchArea { clicked => { root.map-command("L1"); } }
+                        }
+                        Rectangle {
+                            width: 118px; height: 48px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                DeckBumperPill { label: "R1"; y: 12px; }
+                                Text { text: "实时测试"; font-size: 15px; color: Theme.text-body; vertical-alignment: center; }
+                            }
+                            TouchArea { clicked => { root.map-command("R1"); } }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 20px;
+                        alignment: end;
+                        Rectangle {
+                            width: 88px; height: 48px;
+                            DeckMenuGlyph { text: "应用"; }
+                            TouchArea { clicked => { root.map-command("Menu"); } }
+                        }
+                        Rectangle {
+                            width: 82px; height: 48px;
+                            DeckLetterGlyph { key-label: "B"; text: "返回"; }
+                            TouchArea { clicked => { root.map-command("Back"); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Capture / Confirm / Test Mode Overlay ──
+        if root.map-mode != 0: Rectangle {
+            background: root.map-mode == 4 ? transparent : #080b10cc;
+            TouchArea {
+                moved => { root.map-move(round(self.mouse-x / 1px), round(self.mouse-y / 1px)); }
+                scroll-event(e) => {
+                    if e.delta-y != 0px { root.map-key(e.delta-y > 0px ? "wheel_up" : "wheel_down", true); }
+                    return accept;
+                }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down || e.kind == PointerEventKind.up {
+                        root.map-key(e.button == PointerEventButton.left ? "mouse1" : e.button == PointerEventButton.right ? "mouse2" : "mouse3", e.kind == PointerEventKind.down);
+                    }
+                }
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: root.map-mode == 4 ? 760px : 560px;
+                y: root.map-mode == 4 ? parent.height - 124px : (parent.height - self.height) / 2;
+                height: root.map-mode == 4 ? 64px : 176px;
+                background: Theme.bg-modal;
+                border-radius: 10px;
+                border-width: 1.5px;
+                border-color: Theme.accent-blue;
+
+                if root.map-mode == 4: HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 16px;
+                    alignment: space-between;
+                    Text {
+                        text: root.map-prompt;
+                        font-size: 16px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    for label[i] in root.map-options: Rectangle {
+                        width: 120px;
+                        height: 36px;
+                        y: 14px;
+                        border-radius: 6px;
+                        background: root.map-choice == i ? Theme.accent-blue : Theme.bg-control;
+                        Text { text: label; color: #ffffff; font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                        TouchArea { clicked => { root.map-pick(i); } }
+                    }
+                }
+
+                if root.map-mode != 4: VerticalLayout {
+                    padding: 22px;
+                    spacing: 18px;
+                    alignment: space-between;
+                    Text {
+                        text: root.map-prompt;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: center;
+                        for label[i] in root.map-options: Rectangle {
+                            width: 124px;
+                            height: 40px;
+                            border-radius: 6px;
+                            background: root.map-choice == i ? Theme.accent-blue : Theme.bg-control;
+                            border-width: root.map-choice == i ? 2px : 1px;
+                            border-color: root.map-choice == i ? #ffffff : Theme.border-subtle;
+                            Text { text: label; color: #ffffff; font-size: 15px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { clicked => { root.map-pick(i); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
     // STEAMOS SETTINGS DROPDOWN MENU POPOVER (Real selectable list!)
     // =========================================================================
     if show-dropdown-modal: Rectangle {
@@ -2901,7 +3579,13 @@ export component DeckShareWindow inherits Window {
 
                 Rectangle { height: 1px; background: Theme.divider; }
 
-                for opt[oidx] in dropdown-options: Rectangle {
+                Flickable {
+                    height: min(352px, dropdown-options.length * 60px);
+                    viewport-height: dropdown-options.length * 60px;
+                    viewport-y: -min(max(0px, self.viewport-height - self.height), max(0px, dropdown-focus * 60px - 144px));
+                    for opt[oidx] in dropdown-options: Rectangle {
+                    y: oidx * 60px;
+                    width: parent.width;
                     height: 52px;
                     border-radius: 4px;
                     background: dropdown-focus == oidx
@@ -2983,6 +3667,7 @@ export component DeckShareWindow inherits Window {
                     }
                 }
 
+                }
                 Rectangle { vertical-stretch: 1; }
 
                 HorizontalLayout {
@@ -2997,57 +3682,4 @@ export component DeckShareWindow inherits Window {
         }
     }
 
-    // =========================================================================
-    // FOOTER BAR (60px on Settings pixel-matched to real SteamOS #121317!)
-    // =========================================================================
-    if page != 5 && page != 7 && page != 8: Rectangle {
-        x: 0px;
-        y: parent.height - (page == 4 ? 60px : 52px);
-        width: 100%;
-        height: page == 4 ? 60px : 52px;
-        background: Theme.bg-footer;
-
-        Rectangle { x: 0px; y: 0px; width: 100%; height: 1px; background: Theme.divider; }
-
-        HorizontalLayout {
-            padding-left: 28px;
-            padding-right: 28px;
-            alignment: space-between;
-            width: 100%;
-            height: parent.height;
-
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
-                    spacing: 10px;
-                    height: 28px;
-                    DeckMiniIcon {}
-                    Text {
-                        text: page == 4 ? "Steam Deck" : ("P1 · " + p1-model-label);
-                        color: Theme.text-secondary;
-                        font-size: 15px;
-                        font-weight: 500;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                HorizontalLayout {
-                    spacing: 24px;
-                    height: 28px;
-
-                    if page == 0: DeckLetterGlyph { key-label: "X"; text: "设置"; }
-                    if page == 0: DeckMenuGlyph { text: "玩法说明"; }
-                    if page == 2: DeckLetterGlyph { key-label: "Y"; text: "搜索其他"; }
-                    if page == 4 && settings-pane == 1 && settings-tab == 0: DeckLetterGlyph { key-label: "Y"; text: "重新检测"; }
-                    if page == 4 && settings-pane == 1 && settings-tab == 2: DeckLetterGlyph { key-label: "X"; text: "打开配置目录"; }
-                    if page == 4 && settings-pane == 1 && settings-tab == 3: DeckLetterGlyph { key-label: "X"; text: "打开密钥目录"; }
-                    if page == 0 || page == 2 || page == 4 || page == 6: DeckLetterGlyph { key-label: "A"; text: page == 2 ? "接收" : "选择"; }
-                    DeckLetterGlyph { key-label: "B"; text: page == 3 ? "退出房间" : (page == 4 && settings-pane == 1 ? "返回分类" : "返回"); }
-                }
-            }
-        }
-    }
 }

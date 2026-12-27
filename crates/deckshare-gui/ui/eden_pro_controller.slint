@@ -1,0 +1,541 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
+// SPDX-FileCopyrightText: Copyright 2026 DeckShare Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Pixel-accurate Switch controller interactive vector previews (Pro, Dual Joy-Con,
+// Left Joy-Con, Right Joy-Con, Handheld) + 3D Gyroscope Wireframe Cube ported from
+// Eden's `PlayerControlPreview` (configure_input_player_widget.cpp).
+import { Theme } from "theme.slint";
+
+component RawStickDisc inherits Rectangle {
+    in property <float> axis-x: 0.0;
+    in property <float> axis-y: 0.0;
+    in property <bool> pressed: false;
+    in property <length> disc-size: 88px;
+
+    width: disc-size;
+    height: disc-size;
+    border-radius: disc-size / 2;
+    background: #0e111788;
+    border-width: 1.2px;
+    border-color: pressed ? Theme.status-ok : #68707e;
+
+    // 15% Deadzone circle
+    Rectangle {
+        width: disc-size * 0.30;
+        height: disc-size * 0.30;
+        x: (disc-size - self.width) / 2;
+        y: (disc-size - self.height) / 2;
+        border-radius: self.width / 2;
+        background: transparent;
+        border-width: 1px;
+        border-color: #cc666688;
+    }
+    // Live stick dot
+    Rectangle {
+        property <float> cx: max(-1.0, min(1.0, axis-x));
+        property <float> cy: max(-1.0, min(1.0, axis-y));
+        width: 8px; height: 8px; border-radius: 4px;
+        x: disc-size / 2 - 4px + cx * (disc-size * 0.41);
+        y: disc-size / 2 - 4px - cy * (disc-size * 0.41);
+        background: #42e695;
+        border-width: 1px; border-color: #ffffff;
+    }
+}
+
+export component EdenProControllerPreview inherits Rectangle {
+    in property <string> model-label: "Pro 控制器";
+    in property <color> joy-left-color: #0ab9e6;
+    in property <color> joy-right-color: #ff3c28;
+    in property <[bool]> lit;
+    in property <[float]> axes;
+    in property <int> selected-index: -1;
+    in property <bool> motion-available: false;
+    in property <string> cube-path: "";
+    callback pick(int);
+
+    // Exact Eden coordinate space: 496 x 312 (center at 248, 152)
+    width: 496px;
+    height: 312px;
+    background: transparent;
+
+    property <color> col-outline: #20242a;
+    property <color> col-shell: #d9dde3;
+    property <color> col-grip: #cfd4dc;
+    property <color> col-slider: #5b616b;
+    property <color> col-btn: #393d44;
+    property <color> col-btn-inner: #26292e;
+    property <color> col-arrow: #1b1e23;
+    property <color> col-lit: Theme.status-ok;
+    property <color> col-lit-inner: #3b9128;
+    property <color> col-sel: Theme.accent-blue;
+    property <color> col-sel-inner: #0d6cb8;
+
+    property <bool> is-dual: model-label == "双 Joy-Con";
+    property <bool> is-left: model-label == "单边左 L" || model-label == "单左 Joy-Con";
+    property <bool> is-right: model-label == "单边右 R" || model-label == "单右 Joy-Con";
+    property <bool> is-handheld: model-label == "掌机模式";
+    property <bool> is-pro: !is-dual && !is-left && !is-right && !is-handheld;
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 1. PRO CONTROLLER (exact Eden DrawProController)
+    // ═════════════════════════════════════════════════════════════════════════
+    if is-pro: Rectangle {
+        width: 496px; height: 312px; background: transparent;
+
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-shell; stroke: col-outline; stroke-width: 1.4px; commands: "M 248.00 36.60 L 243.60 35.90 L 178.30 20.70 L 181.60 20.10 L 184.90 19.70 L 191.60 19.00 L 194.90 18.70 L 198.20 18.50 L 204.90 18.20 L 208.20 18.00 L 211.50 17.90 L 231.60 17.60 L 234.90 17.60 L 248.00 17.90 L 248.00 17.90 L 261.10 17.60 L 264.40 17.60 L 284.50 17.90 L 287.80 18.00 L 291.10 18.20 L 297.80 18.50 L 301.10 18.70 L 304.40 19.00 L 311.10 19.70 L 314.40 20.10 L 317.70 20.70 L 252.40 35.90 L 248.00 36.60 Z"; }
+        Path { x: 0px; y: lit[6] ? 2px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[6] ? col-lit : (selected-index == 6 ? col-sel : col-btn); stroke: selected-index == 6 ? #ffffff : col-outline; stroke-width: selected-index == 6 ? 2px : 1.4px; commands: "M 182.80 19.40 L 179.80 17.90 L 176.70 16.50 L 173.60 15.30 L 170.40 14.40 L 167.10 13.90 L 163.70 13.70 L 160.40 13.70 L 157.00 13.90 L 153.70 14.20 L 150.40 14.70 L 147.10 15.30 L 140.50 16.70 L 137.30 17.50 L 127.60 20.20 L 124.40 21.20 L 121.20 22.30 L 118.10 23.50 L 115.10 24.90 L 112.10 26.40 L 109.20 28.10 L 106.40 30.00 L 103.90 32.20 L 101.70 34.70 L 99.60 37.30 L 97.60 40.00 L 95.70 42.80 L 92.70 48.00 L 96.00 47.70 L 99.30 47.50 L 102.70 47.20 L 212.50 34.80 L 209.50 33.30 L 206.60 31.70 L 203.60 30.20 L 197.60 27.10 Z"; }
+        Path { x: 0px; y: lit[7] ? 2px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[7] ? col-lit : (selected-index == 7 ? col-sel : col-btn); stroke: selected-index == 7 ? #ffffff : col-outline; stroke-width: selected-index == 7 ? 2px : 1.4px; commands: "M 313.20 19.40 L 316.20 17.90 L 319.30 16.50 L 322.40 15.30 L 325.60 14.40 L 328.90 13.90 L 332.30 13.70 L 335.60 13.70 L 339.00 13.90 L 342.30 14.20 L 345.60 14.70 L 348.90 15.30 L 355.50 16.70 L 358.70 17.50 L 368.40 20.20 L 371.60 21.20 L 374.80 22.30 L 377.90 23.50 L 380.90 24.90 L 383.90 26.40 L 386.80 28.10 L 389.60 30.00 L 392.10 32.20 L 394.30 34.70 L 396.40 37.30 L 398.40 40.00 L 400.30 42.80 L 403.30 48.00 L 400.00 47.70 L 396.70 47.50 L 393.30 47.20 L 283.50 34.80 L 286.50 33.30 L 289.40 31.70 L 292.40 30.20 L 298.40 27.10 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-grip; stroke: col-outline; stroke-width: 1.4px; commands: "M 69.30 104.50 L 69.00 105.90 L 68.70 107.40 L 66.00 122.20 L 65.70 123.60 L 65.40 125.10 L 65.20 126.60 L 64.90 128.10 L 64.70 129.60 L 64.40 131.00 L 64.20 132.50 L 63.90 134.00 L 63.70 135.50 L 63.40 136.90 L 63.20 138.40 L 62.90 139.90 L 62.70 141.40 L 62.40 142.90 L 62.20 144.30 L 61.90 145.80 L 61.70 147.30 L 61.40 148.80 L 61.20 150.30 L 60.90 151.70 L 60.70 153.20 L 60.40 154.70 L 60.20 156.20 L 59.70 159.10 L 59.50 160.60 L 59.20 162.10 L 59.00 163.60 L 58.70 165.10 L 58.50 166.50 L 58.00 169.50 L 57.80 171.00 L 57.50 172.50 L 57.30 173.90 L 56.80 176.90 L 56.60 178.40 L 56.30 179.90 L 56.10 181.30 L 55.60 184.30 L 55.40 185.80 L 54.90 188.80 L 54.70 190.20 L 54.20 193.20 L 54.00 194.70 L 53.30 199.10 L 53.10 200.60 L 49.00 234.90 L 48.90 236.40 L 48.90 237.90 L 48.80 239.40 L 48.80 240.90 L 48.90 246.90 L 49.10 248.40 L 49.20 249.80 L 49.50 251.30 L 49.70 252.80 L 50.00 254.30 L 50.30 255.70 L 50.60 257.20 L 51.00 258.70 L 51.40 260.10 L 52.30 263.00 L 52.80 264.40 L 53.90 267.20 L 54.50 268.50 L 55.20 269.90 L 55.90 271.20 L 57.40 273.80 L 58.20 275.10 L 59.10 276.30 L 61.00 278.60 L 62.00 279.70 L 64.10 281.80 L 65.30 282.80 L 67.70 284.60 L 68.90 285.40 L 70.20 286.10 L 71.60 286.80 L 72.90 287.50 L 74.30 288.00 L 78.60 289.30 L 80.10 289.70 L 81.50 290.00 L 83.00 290.30 L 84.50 290.40 L 86.00 290.40 L 87.50 290.30 L 89.00 290.00 L 90.40 289.70 L 91.90 289.30 L 93.30 288.90 L 94.80 288.50 L 96.20 288.00 L 97.60 287.40 L 98.90 286.80 L 100.30 286.10 L 101.50 285.30 L 102.80 284.50 L 104.00 283.60 L 105.20 282.60 L 106.30 281.60 L 108.40 279.50 L 109.40 278.40 L 110.30 277.20 L 112.90 273.50 L 113.70 272.30 L 114.50 271.00 L 116.10 268.50 L 116.90 267.20 L 119.20 263.30 L 120.00 262.10 L 120.80 260.80 L 121.50 259.50 L 122.30 258.20 L 123.00 256.90 L 123.80 255.60 L 124.50 254.30 L 126.00 251.60 L 126.70 250.30 L 132.20 239.70 L 132.90 238.40 L 133.60 237.00 L 134.30 235.70 L 135.70 233.00 L 136.40 231.70 L 137.90 229.10 L 138.60 227.80 L 140.00 225.10 L 140.80 223.80 L 141.60 222.60 L 142.30 221.30 L 143.20 220.00 L 144.00 218.80 L 144.90 217.60 L 146.90 215.30 L 148.00 214.30 L 149.20 213.40 L 150.40 212.60 L 150.10 211.50 L 149.20 210.30 L 146.50 206.60 L 145.60 205.40 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-grip; stroke: col-outline; stroke-width: 1.4px; commands: "M 426.70 104.50 L 427.00 105.90 L 427.30 107.40 L 430.00 122.20 L 430.30 123.60 L 430.60 125.10 L 430.80 126.60 L 431.10 128.10 L 431.30 129.60 L 431.60 131.00 L 431.80 132.50 L 432.10 134.00 L 432.30 135.50 L 432.60 136.90 L 432.80 138.40 L 433.10 139.90 L 433.30 141.40 L 433.60 142.90 L 433.80 144.30 L 434.10 145.80 L 434.30 147.30 L 434.60 148.80 L 434.80 150.30 L 435.10 151.70 L 435.30 153.20 L 435.60 154.70 L 435.80 156.20 L 436.30 159.10 L 436.50 160.60 L 436.80 162.10 L 437.00 163.60 L 437.30 165.10 L 437.50 166.50 L 438.00 169.50 L 438.20 171.00 L 438.50 172.50 L 438.70 173.90 L 439.20 176.90 L 439.40 178.40 L 439.70 179.90 L 439.90 181.30 L 440.40 184.30 L 440.60 185.80 L 441.10 188.80 L 441.30 190.20 L 441.80 193.20 L 442.00 194.70 L 442.70 199.10 L 442.90 200.60 L 447.00 234.90 L 447.10 236.40 L 447.10 237.90 L 447.20 239.40 L 447.20 240.90 L 447.10 246.90 L 446.90 248.40 L 446.80 249.80 L 446.50 251.30 L 446.30 252.80 L 446.00 254.30 L 445.70 255.70 L 445.40 257.20 L 445.00 258.70 L 444.60 260.10 L 443.70 263.00 L 443.20 264.40 L 442.10 267.20 L 441.50 268.50 L 440.80 269.90 L 440.10 271.20 L 438.60 273.80 L 437.80 275.10 L 436.90 276.30 L 435.00 278.60 L 434.00 279.70 L 431.90 281.80 L 430.70 282.80 L 428.30 284.60 L 427.10 285.40 L 425.80 286.10 L 424.40 286.80 L 423.10 287.50 L 421.70 288.00 L 417.40 289.30 L 415.90 289.70 L 414.50 290.00 L 413.00 290.30 L 411.50 290.40 L 410.00 290.40 L 408.50 290.30 L 407.00 290.00 L 405.60 289.70 L 404.10 289.30 L 402.70 288.90 L 401.20 288.50 L 399.80 288.00 L 398.40 287.40 L 397.10 286.80 L 395.70 286.10 L 394.50 285.30 L 393.20 284.50 L 392.00 283.60 L 390.80 282.60 L 389.70 281.60 L 387.60 279.50 L 386.60 278.40 L 385.70 277.20 L 383.10 273.50 L 382.30 272.30 L 381.50 271.00 L 379.90 268.50 L 379.10 267.20 L 376.80 263.30 L 376.00 262.10 L 375.20 260.80 L 374.50 259.50 L 373.70 258.20 L 373.00 256.90 L 372.20 255.60 L 371.50 254.30 L 370.00 251.60 L 369.30 250.30 L 363.80 239.70 L 363.10 238.40 L 362.40 237.00 L 361.70 235.70 L 360.30 233.00 L 359.60 231.70 L 358.10 229.10 L 357.40 227.80 L 356.00 225.10 L 355.20 223.80 L 354.40 222.60 L 353.70 221.30 L 352.80 220.00 L 352.00 218.80 L 351.10 217.60 L 349.10 215.30 L 348.00 214.30 L 346.80 213.40 L 345.60 212.60 L 345.90 211.50 L 346.80 210.30 L 349.50 206.60 L 350.40 205.40 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-shell; stroke: col-outline; stroke-width: 1.4px; commands: "M 247.30 22.90 L 193.70 22.90 L 193.00 22.90 L 190.20 23.00 L 189.50 23.00 L 187.30 23.10 L 186.60 23.10 L 185.20 23.20 L 184.50 23.20 L 182.30 23.30 L 181.60 23.30 L 180.20 23.40 L 179.50 23.40 L 178.80 23.50 L 178.00 23.50 L 177.30 23.60 L 176.60 23.60 L 175.90 23.70 L 175.20 23.70 L 174.50 23.80 L 173.80 23.80 L 173.10 23.90 L 172.30 23.90 L 171.60 24.00 L 170.90 24.00 L 170.20 24.10 L 169.50 24.10 L 168.80 24.20 L 167.40 24.30 L 166.60 24.40 L 165.90 24.50 L 165.20 24.50 L 164.50 24.60 L 163.10 24.70 L 162.40 24.80 L 161.00 24.90 L 160.30 25.00 L 159.50 25.10 L 158.80 25.20 L 158.10 25.20 L 157.40 25.30 L 153.90 25.70 L 153.20 25.80 L 134.80 28.70 L 134.10 28.80 L 133.40 29.00 L 132.70 29.10 L 131.30 29.40 L 130.60 29.50 L 129.90 29.70 L 129.20 29.80 L 128.50 30.00 L 127.10 30.30 L 126.40 30.50 L 125.70 30.60 L 125.10 30.80 L 124.40 31.00 L 121.60 31.70 L 120.90 31.90 L 120.20 32.20 L 119.60 32.40 L 118.90 32.60 L 116.80 33.30 L 115.50 33.70 L 114.80 34.00 L 114.20 34.30 L 113.50 34.60 L 112.90 34.80 L 112.20 35.10 L 111.60 35.50 L 111.00 35.80 L 110.30 36.20 L 109.70 36.60 L 109.10 36.90 L 108.50 37.30 L 88.00 51.50 L 87.50 52.00 L 85.50 54.10 L 85.10 54.60 L 84.60 55.20 L 84.20 55.80 L 82.70 58.20 L 82.30 58.80 L 82.00 59.40 L 81.60 60.10 L 81.30 60.70 L 80.70 62.00 L 80.40 62.60 L 80.20 63.30 L 79.90 64.00 L 79.60 64.60 L 79.40 65.30 L 79.10 66.00 L 78.90 66.60 L 78.70 67.30 L 78.40 68.00 L 78.20 68.70 L 77.80 70.00 L 77.60 70.70 L 75.20 79.70 L 75.00 80.40 L 74.50 82.50 L 74.30 83.20 L 74.10 83.80 L 74.00 84.50 L 73.80 85.20 L 73.50 86.60 L 73.30 87.30 L 73.20 88.00 L 73.00 88.70 L 72.70 90.10 L 72.50 90.80 L 72.20 92.20 L 72.00 92.90 L 71.90 93.60 L 71.70 94.30 L 71.40 95.70 L 71.20 96.40 L 71.10 97.10 L 70.90 97.80 L 70.70 98.40 L 70.60 99.10 L 70.40 99.80 L 70.10 101.20 L 69.90 101.90 L 69.80 102.60 L 69.80 103.30 L 70.20 103.90 L 70.90 105.10 L 71.30 105.70 L 71.60 106.40 L 72.00 107.00 L 72.70 108.20 L 73.10 108.80 L 73.80 110.00 L 74.60 111.30 L 74.90 111.90 L 75.30 112.50 L 76.00 113.70 L 76.40 114.30 L 77.50 116.10 L 77.90 116.70 L 78.30 117.40 L 78.70 118.00 L 79.40 119.20 L 79.80 119.80 L 81.70 122.80 L 82.10 123.40 L 84.80 127.60 L 85.20 128.20 L 106.20 158.80 L 106.60 159.40 L 108.60 162.30 L 109.00 162.90 L 109.50 163.50 L 109.90 164.10 L 110.70 165.20 L 111.10 165.80 L 112.00 167.00 L 112.40 167.60 L 112.80 168.10 L 113.20 168.70 L 114.10 169.90 L 114.50 170.40 L 114.90 171.00 L 116.20 172.70 L 116.60 173.30 L 117.90 175.00 L 118.30 175.60 L 119.60 177.30 L 120.00 177.90 L 121.30 179.60 L 121.70 180.20 L 122.60 181.30 L 123.00 181.90 L 123.90 183.00 L 124.30 183.60 L 125.20 184.70 L 125.60 185.30 L 126.50 186.40 L 126.90 187.00 L 127.40 187.60 L 127.80 188.10 L 128.30 188.70 L 128.70 189.20 L 129.10 189.80 L 129.60 190.40 L 130.00 190.90 L 130.50 191.50 L 130.90 192.00 L 131.40 192.60 L 131.80 193.10 L 132.30 193.70 L 132.80 194.20 L 133.20 194.80 L 133.70 195.30 L 134.10 195.90 L 134.60 196.40 L 135.60 197.50 L 136.00 198.00 L 136.50 198.50 L 137.50 199.60 L 138.00 200.10 L 138.40 200.60 L 138.90 201.20 L 139.40 201.70 L 140.30 202.80 L 140.80 203.30 L 142.30 204.90 L 142.70 205.40 L 143.20 205.90 L 143.70 206.50 L 144.20 207.00 L 147.30 210.00 L 147.80 210.40 L 148.30 210.90 L 148.90 211.30 L 150.80 212.30 L 151.50 212.10 L 152.10 211.70 L 152.70 211.40 L 153.40 211.10 L 154.10 210.90 L 155.40 210.50 L 156.10 210.40 L 156.80 210.20 L 157.50 210.10 L 158.30 210.00 L 159.00 209.90 L 161.80 209.60 L 162.50 209.50 L 163.90 209.40 L 164.60 209.30 L 165.40 209.30 L 166.10 209.20 L 166.80 209.20 L 167.50 209.10 L 168.20 209.10 L 169.60 209.00 L 170.30 209.00 L 172.50 208.90 L 173.20 208.90 L 176.10 208.80 L 176.80 208.80 L 248.00 208.80 L 248.00 208.80 L 319.20 208.80 L 319.90 208.80 L 322.80 208.90 L 323.50 208.90 L 325.70 209.00 L 326.40 209.00 L 327.80 209.10 L 328.50 209.10 L 329.20 209.20 L 329.90 209.20 L 330.60 209.30 L 331.40 209.30 L 332.10 209.40 L 333.50 209.50 L 334.20 209.60 L 337.00 209.90 L 337.70 210.00 L 338.50 210.10 L 339.20 210.20 L 339.90 210.40 L 340.60 210.50 L 341.90 210.90 L 342.60 211.10 L 343.30 211.40 L 343.90 211.70 L 344.50 212.10 L 345.20 212.30 L 347.10 211.30 L 347.70 210.90 L 348.20 210.40 L 348.70 210.00 L 351.80 207.00 L 352.30 206.50 L 352.80 205.90 L 353.30 205.40 L 353.70 204.90 L 355.20 203.30 L 355.70 202.80 L 356.60 201.70 L 357.10 201.20 L 357.60 200.60 L 358.00 200.10 L 358.50 199.60 L 359.50 198.50 L 360.00 198.00 L 360.40 197.50 L 361.40 196.40 L 361.90 195.90 L 362.30 195.30 L 362.80 194.80 L 363.20 194.20 L 363.70 193.70 L 364.20 193.10 L 364.60 192.60 L 365.10 192.00 L 365.50 191.50 L 366.00 190.90 L 366.40 190.40 L 366.90 189.80 L 367.30 189.20 L 367.70 188.70 L 368.20 188.10 L 368.60 187.60 L 369.10 187.00 L 369.50 186.40 L 370.40 185.30 L 370.80 184.70 L 371.70 183.60 L 372.10 183.00 L 373.00 181.90 L 373.40 181.30 L 374.30 180.20 L 374.70 179.60 L 376.00 177.90 L 376.40 177.30 L 377.70 175.60 L 378.10 175.00 L 379.40 173.30 L 379.80 172.70 L 381.10 171.00 L 381.50 170.40 L 381.90 169.90 L 382.80 168.70 L 383.20 168.10 L 383.60 167.60 L 384.00 167.00 L 384.90 165.80 L 385.30 165.20 L 386.10 164.10 L 386.50 163.50 L 387.00 162.90 L 387.40 162.30 L 389.40 159.40 L 389.80 158.80 L 410.80 128.20 L 411.20 127.60 L 413.90 123.40 L 414.30 122.80 L 416.20 119.80 L 416.60 119.20 L 417.30 118.00 L 417.70 117.40 L 418.10 116.70 L 418.50 116.10 L 419.60 114.30 L 420.00 113.70 L 420.70 112.50 L 421.10 111.90 L 421.40 111.30 L 422.20 110.00 L 422.90 108.80 L 423.30 108.20 L 424.00 107.00 L 424.40 106.40 L 424.70 105.70 L 425.10 105.10 L 425.80 103.90 L 426.20 103.30 L 426.20 102.60 L 426.10 101.90 L 425.90 101.20 L 425.60 99.80 L 425.40 99.10 L 425.30 98.40 L 425.10 97.80 L 424.90 97.10 L 424.80 96.40 L 424.60 95.70 L 424.30 94.30 L 424.10 93.60 L 424.00 92.90 L 423.80 92.20 L 423.50 90.80 L 423.30 90.10 L 423.00 88.70 L 422.80 88.00 L 422.70 87.30 L 422.50 86.60 L 422.20 85.20 L 422.00 84.50 L 421.90 83.80 L 421.70 83.20 L 421.50 82.50 L 421.00 80.40 L 420.80 79.70 L 418.40 70.70 L 418.20 70.00 L 417.80 68.70 L 417.60 68.00 L 417.30 67.30 L 417.10 66.60 L 416.90 66.00 L 416.60 65.30 L 416.40 64.60 L 416.10 64.00 L 415.80 63.30 L 415.60 62.60 L 415.30 62.00 L 414.70 60.70 L 414.40 60.10 L 414.00 59.40 L 413.70 58.80 L 413.30 58.20 L 411.80 55.80 L 411.40 55.20 L 410.90 54.60 L 410.50 54.10 L 408.50 52.00 L 408.00 51.50 L 387.50 37.30 L 386.90 36.90 L 386.30 36.60 L 385.70 36.20 L 385.00 35.80 L 384.40 35.50 L 383.80 35.10 L 383.10 34.80 L 382.50 34.60 L 381.80 34.30 L 381.20 34.00 L 380.50 33.70 L 379.20 33.30 L 377.10 32.60 L 376.40 32.40 L 375.80 32.20 L 375.10 31.90 L 374.40 31.70 L 371.60 31.00 L 370.90 30.80 L 370.30 30.60 L 369.60 30.50 L 368.90 30.30 L 367.50 30.00 L 366.80 29.80 L 366.10 29.70 L 365.40 29.50 L 364.70 29.40 L 363.30 29.10 L 362.60 29.00 L 361.90 28.80 L 361.20 28.70 L 342.80 25.80 L 342.10 25.70 L 338.60 25.30 L 337.90 25.20 L 337.20 25.20 L 336.50 25.10 L 335.70 25.00 L 335.00 24.90 L 333.60 24.80 L 332.90 24.70 L 331.50 24.60 L 330.80 24.50 L 330.10 24.50 L 329.40 24.40 L 328.60 24.30 L 327.20 24.20 L 326.50 24.10 L 325.80 24.10 L 325.10 24.00 L 324.40 24.00 L 323.70 23.90 L 322.90 23.90 L 322.20 23.80 L 321.50 23.80 L 320.80 23.70 L 320.10 23.70 L 319.40 23.60 L 318.70 23.60 L 318.00 23.50 L 317.20 23.50 L 316.50 23.40 L 315.80 23.40 L 314.40 23.30 L 313.70 23.30 L 311.50 23.20 L 310.80 23.20 L 309.40 23.10 L 308.70 23.10 L 306.50 23.00 L 305.80 23.00 L 303.00 22.90 L 302.30 22.90 L 248.70 22.90 Z"; }
+        TouchArea { x: 98px; y: 12px; width: 100px; height: 24px; clicked => { root.pick(6); } }
+        TouchArea { x: 298px; y: 12px; width: 100px; height: 24px; clicked => { root.pick(7); } }
+
+        // ZL / ZR
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[8] ? col-lit : (selected-index == 8 ? col-sel : col-btn); stroke: selected-index == 8 ? #ffffff : col-outline; stroke-width: selected-index == 8 ? 2px : 1.4px; commands: "M 32.50 19.40 L 32.20 19.40 L 31.30 19.50 L 29.90 19.70 L 29.40 19.80 L 28.80 20.00 L 28.50 20.10 L 28.10 20.20 L 27.40 20.50 L 27.00 20.70 L 26.80 20.80 L 26.60 20.90 L 26.20 21.10 L 26.00 21.20 L 25.80 21.30 L 25.60 21.50 L 25.40 21.60 L 25.20 21.70 L 24.40 22.30 L 24.20 22.40 L 24.10 22.60 L 23.90 22.70 L 23.20 23.40 L 23.00 23.50 L 22.90 23.70 L 22.40 24.20 L 22.30 24.40 L 21.90 25.00 L 21.70 25.20 L 21.60 25.40 L 21.50 25.60 L 21.20 26.00 L 21.10 26.20 L 21.00 26.40 L 20.90 26.60 L 20.80 26.80 L 20.70 27.00 L 20.60 27.20 L 20.50 27.40 L 20.40 27.60 L 20.30 27.90 L 20.20 28.10 L 20.10 28.50 L 20.00 28.70 L 19.90 29.00 L 19.80 29.40 L 19.80 29.70 L 19.70 29.90 L 19.70 30.10 L 19.60 30.60 L 19.50 30.80 L 19.40 31.70 L 19.40 32.00 L 19.70 45.90 L 55.00 45.80 L 55.00 45.60 L 54.40 20.60 L 54.30 20.40 L 54.10 20.20 L 53.70 20.00 L 53.50 19.90 L 53.10 19.70 L 52.60 19.60 L 51.40 19.50 Z"; }
+        Text { x: 16px; y: 20px; width: 44px; height: 24px; text: "ZL"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 16px; y: 16px; width: 44px; height: 32px; clicked => { root.pick(8); } }
+
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[9] ? col-lit : (selected-index == 9 ? col-sel : col-btn); stroke: selected-index == 9 ? #ffffff : col-outline; stroke-width: selected-index == 9 ? 2px : 1.4px; commands: "M 463.50 19.40 L 463.80 19.40 L 464.70 19.50 L 466.10 19.70 L 466.60 19.80 L 467.20 20.00 L 467.50 20.10 L 467.90 20.20 L 468.60 20.50 L 469.00 20.70 L 469.20 20.80 L 469.40 20.90 L 469.80 21.10 L 470.00 21.20 L 470.20 21.30 L 470.40 21.50 L 470.60 21.60 L 470.80 21.70 L 471.60 22.30 L 471.80 22.40 L 471.90 22.60 L 472.10 22.70 L 472.80 23.40 L 473.00 23.50 L 473.10 23.70 L 473.60 24.20 L 473.70 24.40 L 474.10 25.00 L 474.30 25.20 L 474.40 25.40 L 474.50 25.60 L 474.80 26.00 L 474.90 26.20 L 475.00 26.40 L 475.10 26.60 L 475.20 26.80 L 475.30 27.00 L 475.40 27.20 L 475.50 27.40 L 475.60 27.60 L 475.70 27.90 L 475.80 28.10 L 475.90 28.50 L 476.00 28.70 L 476.10 29.00 L 476.20 29.40 L 476.20 29.70 L 476.30 29.90 L 476.30 30.10 L 476.40 30.60 L 476.50 30.80 L 476.60 31.70 L 476.60 32.00 L 476.30 45.90 L 441.00 45.80 L 441.00 45.60 L 441.60 20.60 L 441.70 20.40 L 441.90 20.20 L 442.30 20.00 L 442.50 19.90 L 442.90 19.70 L 443.40 19.60 L 444.60 19.50 Z"; }
+        Text { x: 436px; y: 20px; width: 44px; height: 24px; text: "ZR"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 436px; y: 16px; width: 44px; height: 32px; clicked => { root.pick(9); } }
+
+        // 3D Gyroscope Wireframe Cube (hidden when no gyro available!)
+        if motion-available && cube-path != "": Path {
+            x: 224px; y: 30px; width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            fill: transparent; stroke: col-btn; stroke-width: 1.5px;
+            commands: cube-path;
+        }
+
+        // Left & Right Joysticks
+        Rectangle {
+            property <bool> stick-sel: selected-index == 4 || (selected-index >= 18 && selected-index <= 21);
+            property <bool> stick-lit: lit[4] || lit[18] || lit[19] || lit[20] || lit[21];
+            x: 105px; y: 65px; width: 64px; height: 64px; border-radius: 32px;
+            background: transparent; border-width: stick-sel || stick-lit ? 2px : 1.4px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[0]));
+                property <float> dy: max(-1.0, min(1.0, axes[1]));
+                x: 8px + dx * 11px; y: 8px - dy * 11px; width: 48px; height: 48px; border-radius: 24px;
+                background: lit[4] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1.4px; border-color: stick-sel ? #ffffff : col-outline;
+                Rectangle { x: 7px; y: 7px; width: 34px; height: 34px; border-radius: 17px; background: lit[4] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); border-width: 1.2px; border-color: col-outline; }
+            }
+            TouchArea { clicked => { root.pick(4); } }
+        }
+        Rectangle {
+            property <bool> stick-sel: selected-index == 5 || (selected-index >= 22 && selected-index <= 25);
+            property <bool> stick-lit: lit[5] || lit[22] || lit[23] || lit[24] || lit[25];
+            x: 267px; y: 120px; width: 64px; height: 64px; border-radius: 32px;
+            background: transparent; border-width: stick-sel || stick-lit ? 2px : 1.4px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[2]));
+                property <float> dy: max(-1.0, min(1.0, axes[3]));
+                x: 8px + dx * 11px; y: 8px - dy * 11px; width: 48px; height: 48px; border-radius: 24px;
+                background: lit[5] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1.4px; border-color: stick-sel ? #ffffff : col-outline;
+                Rectangle { x: 7px; y: 7px; width: 34px; height: 34px; border-radius: 17px; background: lit[5] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); border-width: 1.2px; border-color: col-outline; }
+            }
+            TouchArea { clicked => { root.pick(5); } }
+        }
+
+        // D-Pad
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[13] ? col-lit : (selected-index == 13 ? col-sel : col-btn); commands: "M 196.10 142.90 L 196.10 122.00 L 195.10 121.90 L 194.70 121.90 L 178.40 122.00 L 178.00 122.20 L 177.70 122.50 L 177.50 122.90 L 177.90 123.30 L 177.90 142.90 L 187.00 152.60 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[13] || selected-index == 13 ? #ffffff : col-arrow; commands: "M 187.00 129.00 L 184.00 134.00 L 190.00 134.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[14] ? col-lit : (selected-index == 14 ? col-sel : col-btn); commands: "M 196.10 161.10 L 217.00 161.10 L 217.10 160.10 L 217.10 159.70 L 217.00 143.40 L 216.80 143.00 L 216.50 142.70 L 216.10 142.50 L 215.70 142.90 L 196.10 142.90 L 186.40 152.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[14] || selected-index == 14 ? #ffffff : col-arrow; commands: "M 210.00 152.00 L 205.00 149.00 L 205.00 155.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[15] ? col-lit : (selected-index == 15 ? col-sel : col-btn); commands: "M 196.10 161.10 L 196.10 182.00 L 195.10 182.10 L 194.70 182.10 L 178.40 182.00 L 178.00 181.80 L 177.70 181.50 L 177.50 181.10 L 177.90 180.70 L 177.90 161.10 L 187.00 151.40 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[15] || selected-index == 15 ? #ffffff : col-arrow; commands: "M 187.00 175.00 L 184.00 170.00 L 190.00 170.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[12] ? col-lit : (selected-index == 12 ? col-sel : col-btn); commands: "M 177.90 161.10 L 157.00 161.10 L 156.90 160.10 L 156.90 159.70 L 157.00 143.40 L 157.20 143.00 L 157.50 142.70 L 157.90 142.50 L 158.30 142.90 L 177.90 142.90 L 187.60 152.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[12] || selected-index == 12 ? #ffffff : col-arrow; commands: "M 164.00 152.00 L 169.00 149.00 L 169.00 155.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: transparent; stroke: col-outline; stroke-width: 1.4px; commands: "M 196.10 142.90 L 196.10 122.00 L 195.10 121.90 L 194.70 121.90 L 178.40 122.00 L 178.00 122.20 L 177.70 122.50 L 177.50 122.90 L 177.90 123.30 L 177.90 142.90 L 177.90 142.90 L 158.30 142.90 L 157.90 142.50 L 157.50 142.70 L 157.20 143.00 L 157.00 143.40 L 156.90 159.70 L 156.90 160.10 L 157.00 161.10 L 177.90 161.10 L 177.90 161.10 L 177.90 182.00 L 178.90 182.10 L 179.30 182.10 L 195.60 182.00 L 196.00 181.80 L 196.30 181.50 L 196.50 181.10 L 196.10 180.70 L 196.10 161.10 L 196.10 161.10 L 215.70 161.10 L 216.10 161.50 L 216.50 161.30 L 216.80 161.00 L 217.00 160.60 L 217.10 144.30 L 217.10 143.90 L 217.00 142.90 L 196.10 142.90 Z"; }
+        TouchArea { x: 177px; y: 122px; width: 20px; height: 22px; clicked => { root.pick(13); } }
+        TouchArea { x: 177px; y: 160px; width: 20px; height: 22px; clicked => { root.pick(15); } }
+        TouchArea { x: 157px; y: 142px; width: 22px; height: 20px; clicked => { root.pick(12); } }
+        TouchArea { x: 195px; y: 142px; width: 22px; height: 20px; clicked => { root.pick(14); } }
+
+        // Minus, Plus, Screenshot, Home
+        Rectangle {
+            x: 189px; y: 57px; width: 18px; height: 18px; border-radius: 9px;
+            background: lit[11] ? col-lit : (selected-index == 11 ? col-sel : col-btn); border-width: 1.3px; border-color: selected-index == 11 ? #ffffff : col-outline;
+            Rectangle { x: 4.5px; y: 8px; width: 9px; height: 2px; background: #ffffff; }
+            TouchArea { clicked => { root.pick(11); } }
+        }
+        Rectangle {
+            x: 289px; y: 57px; width: 18px; height: 18px; border-radius: 9px;
+            background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); border-width: 1.3px; border-color: selected-index == 10 ? #ffffff : col-outline;
+            Rectangle { x: 4.5px; y: 8px; width: 9px; height: 2px; background: #ffffff; }
+            Rectangle { x: 8px; y: 4.5px; width: 2px; height: 9px; background: #ffffff; }
+            TouchArea { clicked => { root.pick(10); } }
+        }
+        Rectangle { x: 212px; y: 89px; width: 14px; height: 14px; border-radius: 2.5px; background: col-btn; border-width: 1.2px; border-color: col-outline; Rectangle { x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 4px; background: #1c1f24; } }
+        Rectangle { x: 267px; y: 86px; width: 20px; height: 20px; border-radius: 10px; background: #8e949f; border-width: 1.2px; border-color: col-outline; Rectangle { x: 3px; y: 3px; width: 14px; height: 14px; border-radius: 7px; background: col-btn; border-width: 1px; border-color: col-outline; } }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #e8ecf2; commands: "M 271.93 96.00 L 273.37 96.00 L 273.37 100.48 L 280.63 100.48 L 280.63 96.00 L 282.07 96.00 L 277.00 91.32 Z"; }
+        Rectangle { x: 275.5px; y: 97.2px; width: 3px; height: 3.3px; background: col-btn; }
+
+        // Face Buttons (X, Y, A, B)
+        Rectangle { x: 338px; y: 50px; width: 30px; height: 30px; border-radius: 15px; background: lit[2] ? col-lit : (selected-index == 2 ? col-sel : col-btn); border-width: selected-index == 2 ? 2px : 1.4px; border-color: selected-index == 2 ? #ffffff : col-outline; Text { text: "X"; color: #ffffff; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(2); } } }
+        Rectangle { x: 307px; y: 81px; width: 30px; height: 30px; border-radius: 15px; background: lit[3] ? col-lit : (selected-index == 3 ? col-sel : col-btn); border-width: selected-index == 3 ? 2px : 1.4px; border-color: selected-index == 3 ? #ffffff : col-outline; Text { text: "Y"; color: #ffffff; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(3); } } }
+        Rectangle { x: 369px; y: 81px; width: 30px; height: 30px; border-radius: 15px; background: lit[0] ? col-lit : (selected-index == 0 ? col-sel : col-btn); border-width: selected-index == 0 ? 2px : 1.4px; border-color: selected-index == 0 ? #ffffff : col-outline; Text { text: "A"; color: #ffffff; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(0); } } }
+        Rectangle { x: 338px; y: 112px; width: 30px; height: 30px; border-radius: 15px; background: lit[1] ? col-lit : (selected-index == 1 ? col-sel : col-btn); border-width: selected-index == 1 ? 2px : 1.4px; border-color: selected-index == 1 ? #ffffff : col-outline; Text { text: "B"; color: #ffffff; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(1); } } }
+
+        // Twin Raw Stick Discs tucked between Pro grips
+        RawStickDisc { x: 154px; y: 213px; axis-x: axes[0]; axis-y: axes[1]; pressed: lit[4]; }
+        RawStickDisc { x: 254px; y: 213px; axis-x: axes[2]; axis-y: axes[3]; pressed: lit[5]; }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 2. DUAL JOY-CON (exact Eden DrawDualController + real Joy-Con colors!)
+    // ═════════════════════════════════════════════════════════════════════════
+    if is-dual: Rectangle {
+        width: 496px; height: 312px; background: transparent;
+
+        Path { x: 0px; y: lit[6] ? 2px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[6] ? col-lit : (selected-index == 6 ? col-sel : col-btn); stroke: selected-index == 6 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 188.38 21.05 L 186.60 21.22 L 184.98 21.38 L 183.20 21.54 L 181.58 21.86 L 179.80 22.19 L 178.18 22.51 L 176.40 23.00 L 174.78 23.32 L 173.16 23.97 L 171.54 24.46 L 169.92 25.10 L 166.84 26.40 L 165.22 27.21 L 163.76 28.02 L 162.14 28.83 L 160.68 29.64 L 159.22 30.61 L 157.77 31.42 L 156.31 32.39 L 155.01 33.53 L 153.55 34.50 L 152.26 35.63 L 147.24 40.17 L 146.10 41.47 L 144.81 42.76 L 143.83 44.06 L 142.70 45.35 L 141.73 46.81 L 139.78 49.57 L 138.97 51.19 L 138.16 52.64 L 137.52 54.26 L 136.38 57.50 L 136.87 59.12 L 138.49 59.29 L 140.11 58.80 L 141.73 57.99 L 143.19 57.34 L 144.81 56.53 L 146.26 55.72 L 147.88 54.91 L 149.34 54.26 L 150.96 53.45 L 152.42 52.64 L 155.50 51.02 L 156.96 50.38 L 158.58 49.57 L 160.03 48.76 L 161.65 47.95 L 163.11 47.30 L 164.73 46.49 L 166.19 45.68 L 167.81 44.87 L 169.27 44.22 L 170.89 43.41 L 172.35 42.60 L 173.97 41.79 L 175.42 41.14 L 177.04 40.33 L 178.50 39.52 L 180.12 38.71 L 181.58 38.06 L 183.20 37.25 L 184.66 36.44 L 186.28 35.63 L 187.74 34.99 L 189.36 34.18 L 190.81 33.37 L 192.43 32.56 L 193.89 31.91 L 195.51 31.10 L 196.97 30.29 L 198.59 29.48 L 200.05 28.83 L 201.51 28.02 L 203.13 27.21 L 204.58 26.40 L 206.20 25.75 L 207.66 24.94 L 208.80 23.81 L 208.63 22.19 L 207.18 21.05 L 205.56 21.05 Z"; }
+        Path { x: 0px; y: lit[7] ? 2px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[7] ? col-lit : (selected-index == 7 ? col-sel : col-btn); stroke: selected-index == 7 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 307.62 21.05 L 309.40 21.22 L 311.02 21.38 L 312.80 21.54 L 314.42 21.86 L 316.20 22.19 L 317.82 22.51 L 319.60 23.00 L 321.22 23.32 L 322.84 23.97 L 324.46 24.46 L 326.08 25.10 L 329.16 26.40 L 330.78 27.21 L 332.24 28.02 L 333.86 28.83 L 335.32 29.64 L 336.78 30.61 L 338.23 31.42 L 339.69 32.39 L 340.99 33.53 L 342.45 34.50 L 343.74 35.63 L 348.76 40.17 L 349.90 41.47 L 351.19 42.76 L 352.17 44.06 L 353.30 45.35 L 354.27 46.81 L 356.22 49.57 L 357.03 51.19 L 357.84 52.64 L 358.48 54.26 L 359.62 57.50 L 359.13 59.12 L 357.51 59.29 L 355.89 58.80 L 354.27 57.99 L 352.81 57.34 L 351.19 56.53 L 349.74 55.72 L 348.12 54.91 L 346.66 54.26 L 345.04 53.45 L 343.58 52.64 L 340.50 51.02 L 339.04 50.38 L 337.42 49.57 L 335.97 48.76 L 334.35 47.95 L 332.89 47.30 L 331.27 46.49 L 329.81 45.68 L 328.19 44.87 L 326.73 44.22 L 325.11 43.41 L 323.65 42.60 L 322.03 41.79 L 320.58 41.14 L 318.96 40.33 L 317.50 39.52 L 315.88 38.71 L 314.42 38.06 L 312.80 37.25 L 311.34 36.44 L 309.72 35.63 L 308.26 34.99 L 306.64 34.18 L 305.19 33.37 L 303.57 32.56 L 302.11 31.91 L 300.49 31.10 L 299.03 30.29 L 297.41 29.48 L 295.95 28.83 L 294.49 28.02 L 292.87 27.21 L 291.42 26.40 L 289.80 25.75 L 288.34 24.94 L 287.20 23.81 L 287.37 22.19 L 288.82 21.05 L 290.44 21.05 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: joy-left-color; stroke: col-outline; stroke-width: 1.4px; commands: "M 223.85 27.97 L 223.85 29.58 L 223.85 292.82 L 223.85 292.82 L 186.34 292.65 L 184.73 292.49 L 181.51 292.01 L 179.90 291.69 L 178.13 291.37 L 176.68 291.05 L 175.07 290.56 L 173.46 289.92 L 171.85 289.44 L 170.40 288.79 L 168.79 288.15 L 167.34 287.34 L 165.89 286.70 L 164.44 285.89 L 162.99 284.93 L 161.54 284.12 L 160.25 283.16 L 157.52 281.06 L 156.39 280.10 L 155.10 278.97 L 152.69 276.72 L 151.56 275.43 L 150.43 274.30 L 149.31 273.01 L 148.34 271.73 L 147.38 270.28 L 146.41 268.99 L 145.44 267.54 L 144.48 266.25 L 143.67 264.80 L 141.42 260.46 L 140.77 258.85 L 140.13 257.40 L 139.49 255.79 L 138.36 252.73 L 137.88 251.12 L 137.55 249.51 L 136.59 244.52 L 136.43 242.91 L 136.11 237.92 L 136.11 236.31 L 136.11 75.47 L 136.27 73.69 L 136.43 72.08 L 136.75 70.47 L 138.20 64.03 L 138.68 62.42 L 139.81 59.37 L 140.45 57.76 L 141.10 56.31 L 141.90 54.86 L 144.48 50.51 L 145.44 49.22 L 146.41 47.77 L 147.38 46.49 L 148.50 45.20 L 149.47 44.07 L 150.76 42.78 L 154.30 39.40 L 155.59 38.27 L 156.87 37.31 L 158.16 36.18 L 159.45 35.22 L 160.90 34.41 L 162.35 33.44 L 163.64 32.64 L 165.08 31.83 L 168.14 30.22 L 169.59 29.58 L 171.04 28.78 L 172.65 28.13 L 174.10 27.65 L 175.71 27.00 L 177.32 26.52 L 182.15 25.23 L 183.76 24.91 L 186.98 24.43 L 188.59 24.27 L 190.36 24.27 L 223.85 24.75 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: joy-right-color; stroke: col-outline; stroke-width: 1.4px; commands: "M 272.15 27.97 L 272.15 29.58 L 272.15 292.82 L 272.15 292.82 L 309.66 292.65 L 311.27 292.49 L 314.49 292.01 L 316.10 291.69 L 317.87 291.37 L 319.32 291.05 L 320.93 290.56 L 322.54 289.92 L 324.15 289.44 L 325.60 288.79 L 327.21 288.15 L 328.66 287.34 L 330.11 286.70 L 331.56 285.89 L 333.01 284.93 L 334.46 284.12 L 335.75 283.16 L 338.48 281.06 L 339.61 280.10 L 340.90 278.97 L 343.31 276.72 L 344.44 275.43 L 345.57 274.30 L 346.69 273.01 L 347.66 271.73 L 348.62 270.28 L 349.59 268.99 L 350.56 267.54 L 351.52 266.25 L 352.33 264.80 L 354.58 260.46 L 355.23 258.85 L 355.87 257.40 L 356.51 255.79 L 357.64 252.73 L 358.12 251.12 L 358.45 249.51 L 359.41 244.52 L 359.57 242.91 L 359.89 237.92 L 359.89 236.31 L 359.89 75.47 L 359.73 73.69 L 359.57 72.08 L 359.25 70.47 L 357.80 64.03 L 357.32 62.42 L 356.19 59.37 L 355.55 57.76 L 354.90 56.31 L 354.10 54.86 L 351.52 50.51 L 350.56 49.22 L 349.59 47.77 L 348.62 46.49 L 347.50 45.20 L 346.53 44.07 L 345.24 42.78 L 341.70 39.40 L 340.41 38.27 L 339.13 37.31 L 337.84 36.18 L 336.55 35.22 L 335.10 34.41 L 333.65 33.44 L 332.36 32.64 L 330.92 31.83 L 327.86 30.22 L 326.41 29.58 L 324.96 28.78 L 323.35 28.13 L 321.90 27.65 L 320.29 27.00 L 318.68 26.52 L 313.85 25.23 L 312.24 24.91 L 309.02 24.43 L 307.41 24.27 L 305.64 24.27 L 272.15 24.75 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-slider; stroke: col-outline; stroke-width: 1.2px; commands: "M 224.30 37.80 L 224.30 38.70 L 224.30 252.60 L 225.20 252.60 L 226.50 253.20 L 226.50 254.10 L 226.80 262.70 L 227.20 263.50 L 227.90 264.20 L 228.80 264.20 L 231.60 264.10 L 232.20 263.50 L 232.20 262.50 L 232.20 218.80 L 231.70 217.90 L 232.20 217.00 L 230.70 216.30 L 228.90 214.90 L 228.90 214.10 L 228.90 213.20 L 228.90 190.50 L 230.10 189.90 L 230.80 189.20 L 231.40 188.40 L 231.80 187.60 L 232.20 186.70 L 232.20 185.70 L 232.20 184.80 L 232.20 109.60 L 231.70 108.70 L 232.20 107.90 L 230.60 107.20 L 228.90 106.60 L 228.90 105.90 L 228.90 105.00 L 228.90 104.10 L 228.90 82.30 L 228.90 81.50 L 230.50 80.80 L 231.60 79.30 L 232.00 78.40 L 232.20 77.50 L 232.20 76.60 L 232.20 75.60 L 232.20 37.80 L 232.20 37.80 L 229.70 37.80 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-slider; stroke: col-outline; stroke-width: 1.2px; commands: "M 271.70 37.80 L 271.70 38.70 L 271.70 252.60 L 270.80 252.60 L 269.50 253.20 L 269.50 254.10 L 269.20 262.70 L 268.80 263.50 L 268.10 264.20 L 267.20 264.20 L 264.40 264.10 L 263.80 263.50 L 263.80 262.50 L 263.80 218.80 L 264.30 217.90 L 263.80 217.00 L 265.30 216.30 L 267.10 214.90 L 267.10 214.10 L 267.10 213.20 L 267.10 190.50 L 265.90 189.90 L 265.20 189.20 L 264.60 188.40 L 264.20 187.60 L 263.80 186.70 L 263.80 185.70 L 263.80 184.80 L 263.80 109.60 L 264.30 108.70 L 263.80 107.90 L 265.40 107.20 L 267.10 106.60 L 267.10 105.90 L 267.10 105.00 L 267.10 104.10 L 267.10 82.30 L 267.10 81.50 L 265.50 80.80 L 264.40 79.30 L 264.00 78.40 L 263.80 77.50 L 263.80 76.60 L 263.80 75.60 L 263.80 37.80 L 263.80 37.80 L 266.30 37.80 Z"; }
+        TouchArea { x: 140px; y: 20px; width: 70px; height: 22px; clicked => { root.pick(6); } }
+        TouchArea { x: 286px; y: 20px; width: 70px; height: 22px; clicked => { root.pick(7); } }
+
+        // ZL / ZR badges
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[8] ? col-lit : (selected-index == 8 ? col-sel : col-btn); stroke: selected-index == 8 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 57.50 27.40 L 57.20 27.40 L 56.30 27.50 L 54.90 27.70 L 54.40 27.80 L 53.80 28.00 L 53.50 28.10 L 53.10 28.20 L 52.40 28.50 L 52.00 28.70 L 51.80 28.80 L 51.60 28.90 L 51.20 29.10 L 51.00 29.20 L 50.80 29.30 L 50.60 29.50 L 50.40 29.60 L 50.20 29.70 L 49.40 30.30 L 49.20 30.40 L 49.10 30.60 L 48.90 30.70 L 48.20 31.40 L 48.00 31.50 L 47.90 31.70 L 47.40 32.20 L 47.30 32.40 L 46.90 33.00 L 46.70 33.20 L 46.60 33.40 L 46.50 33.60 L 46.20 34.00 L 46.10 34.20 L 46.00 34.40 L 45.90 34.60 L 45.80 34.80 L 45.70 35.00 L 45.60 35.20 L 45.50 35.40 L 45.40 35.60 L 45.30 35.90 L 45.20 36.10 L 45.10 36.50 L 45.00 36.70 L 44.90 37.00 L 44.80 37.40 L 44.80 37.70 L 44.70 37.90 L 44.70 38.10 L 44.60 38.60 L 44.50 38.80 L 44.40 39.70 L 44.40 40.00 L 44.70 53.90 L 80.00 53.80 L 80.00 53.60 L 79.40 28.60 L 79.30 28.40 L 79.10 28.20 L 78.70 28.00 L 78.50 27.90 L 78.10 27.70 L 77.60 27.60 L 76.40 27.50 Z"; }
+        Text { x: 41px; y: 28px; width: 44px; height: 24px; text: "ZL"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 41px; y: 24px; width: 44px; height: 32px; clicked => { root.pick(8); } }
+
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[9] ? col-lit : (selected-index == 9 ? col-sel : col-btn); stroke: selected-index == 9 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 438.50 27.40 L 438.80 27.40 L 439.70 27.50 L 441.10 27.70 L 441.60 27.80 L 442.20 28.00 L 442.50 28.10 L 442.90 28.20 L 443.60 28.50 L 444.00 28.70 L 444.20 28.80 L 444.40 28.90 L 444.80 29.10 L 445.00 29.20 L 445.20 29.30 L 445.40 29.50 L 445.60 29.60 L 445.80 29.70 L 446.60 30.30 L 446.80 30.40 L 446.90 30.60 L 447.10 30.70 L 447.80 31.40 L 448.00 31.50 L 448.10 31.70 L 448.60 32.20 L 448.70 32.40 L 449.10 33.00 L 449.30 33.20 L 449.40 33.40 L 449.50 33.60 L 449.80 34.00 L 449.90 34.20 L 450.00 34.40 L 450.10 34.60 L 450.20 34.80 L 450.30 35.00 L 450.40 35.20 L 450.50 35.40 L 450.60 35.60 L 450.70 35.90 L 450.80 36.10 L 450.90 36.50 L 451.00 36.70 L 451.10 37.00 L 451.20 37.40 L 451.20 37.70 L 451.30 37.90 L 451.30 38.10 L 451.40 38.60 L 451.50 38.80 L 451.60 39.70 L 451.60 40.00 L 451.30 53.90 L 416.00 53.80 L 416.00 53.60 L 416.60 28.60 L 416.70 28.40 L 416.90 28.20 L 417.30 28.00 L 417.50 27.90 L 417.90 27.70 L 418.40 27.60 L 419.60 27.50 Z"; }
+        Text { x: 411px; y: 28px; width: 44px; height: 24px; text: "ZR"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 411px; y: 24px; width: 44px; height: 32px; clicked => { root.pick(9); } }
+
+        // 3D Gyroscope Wireframe Cube (centered between the two Joy-Cons when available)
+        if motion-available && cube-path != "": Path {
+            x: 224px; y: 20px; width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            fill: transparent; stroke: #c5d0de; stroke-width: 1.5px;
+            commands: cube-path;
+        }
+
+        // Left Stick at (-65, -65) = (183, 91)
+        Rectangle {
+            property <bool> stick-sel: selected-index == 4 || (selected-index >= 18 && selected-index <= 21);
+            property <bool> stick-lit: lit[4] || lit[18] || lit[19] || lit[20] || lit[21];
+            x: 161px; y: 69px; width: 44px; height: 44px; border-radius: 22px;
+            background: transparent; border-width: stick-sel || stick-lit ? 2px : 1.2px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[0]));
+                property <float> dy: max(-1.0, min(1.0, axes[1]));
+                x: 4px + dx * 7px; y: 4px - dy * 7px; width: 36px; height: 36px; border-radius: 18px;
+                background: lit[4] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1.3px; border-color: col-outline;
+                Rectangle { x: 5px; y: 5px; width: 26px; height: 26px; border-radius: 13px; background: lit[4] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); border-width: 1px; border-color: col-outline; }
+            }
+            TouchArea { clicked => { root.pick(4); } }
+        }
+
+        // Right Stick at (+65, +12) = (313, 168)
+        Rectangle {
+            property <bool> stick-sel: selected-index == 5 || (selected-index >= 22 && selected-index <= 25);
+            property <bool> stick-lit: lit[5] || lit[22] || lit[23] || lit[24] || lit[25];
+            x: 291px; y: 146px; width: 44px; height: 44px; border-radius: 22px;
+            background: transparent; border-width: stick-sel || stick-lit ? 2px : 1.2px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[2]));
+                property <float> dy: max(-1.0, min(1.0, axes[3]));
+                x: 4px + dx * 7px; y: 4px - dy * 7px; width: 36px; height: 36px; border-radius: 18px;
+                background: lit[5] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1.3px; border-color: col-outline;
+                Rectangle { x: 5px; y: 5px; width: 26px; height: 26px; border-radius: 13px; background: lit[5] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); border-width: 1px; border-color: col-outline; }
+            }
+            TouchArea { clicked => { root.pick(5); } }
+        }
+
+        // Left 4-circle D-Pad at (-65, +12) = (183, 168), dist=20, r=10
+        Rectangle { x: 173px; y: 138px; width: 20px; height: 20px; border-radius: 10px; background: lit[13] ? col-lit : (selected-index == 13 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 13 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(13); } } }
+        Rectangle { x: 193px; y: 158px; width: 20px; height: 20px; border-radius: 10px; background: lit[14] ? col-lit : (selected-index == 14 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 14 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(14); } } }
+        Rectangle { x: 173px; y: 178px; width: 20px; height: 20px; border-radius: 10px; background: lit[15] ? col-lit : (selected-index == 15 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 15 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(15); } } }
+        Rectangle { x: 153px; y: 158px; width: 20px; height: 20px; border-radius: 10px; background: lit[12] ? col-lit : (selected-index == 12 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 12 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(12); } } }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 183.00 144.70 L 179.70 150.20 L 186.30 150.20 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 206.30 168.00 L 200.80 164.70 L 200.80 171.30 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 183.00 191.30 L 179.70 185.80 L 186.30 185.80 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 159.70 168.00 L 165.20 164.70 L 165.20 171.30 Z"; }
+
+        // Right Face Buttons at (+65, -65) = (313, 91), dist=20, r=10
+        Rectangle { x: 303px; y: 61px; width: 20px; height: 20px; border-radius: 10px; background: lit[2] ? col-lit : (selected-index == 2 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 2 ? #ffffff : col-outline; Text { text: "X"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(2); } } }
+        Rectangle { x: 283px; y: 81px; width: 20px; height: 20px; border-radius: 10px; background: lit[3] ? col-lit : (selected-index == 3 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 3 ? #ffffff : col-outline; Text { text: "Y"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(3); } } }
+        Rectangle { x: 323px; y: 81px; width: 20px; height: 20px; border-radius: 10px; background: lit[0] ? col-lit : (selected-index == 0 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 0 ? #ffffff : col-outline; Text { text: "A"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(0); } } }
+        Rectangle { x: 303px; y: 101px; width: 20px; height: 20px; border-radius: 10px; background: lit[1] ? col-lit : (selected-index == 1 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 1 ? #ffffff : col-outline; Text { text: "B"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(1); } } }
+
+        // Minus, Plus, Screenshot, Home
+        Rectangle { x: 202px; y: 48px; width: 14px; height: 4px; border-radius: 1px; background: lit[11] ? col-lit : (selected-index == 11 ? col-sel : col-btn); border-width: 1px; border-color: col-outline; TouchArea { x: -4px; y: -6px; width: 22px; height: 16px; clicked => { root.pick(11); } } }
+        Rectangle { x: 280px; y: 48px; width: 14px; height: 4px; border-radius: 1px; background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); }
+        Rectangle { x: 285px; y: 43px; width: 4px; height: 14px; border-radius: 1px; background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); TouchArea { x: -8px; y: -4px; width: 20px; height: 22px; clicked => { root.pick(10); } } }
+        Rectangle { x: 189px; y: 212px; width: 14px; height: 14px; border-radius: 2.5px; background: col-btn; border-width: 1.2px; border-color: col-outline; Rectangle { x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 4px; background: #1c1f24; } }
+        Rectangle { x: 288px; y: 206px; width: 20px; height: 20px; border-radius: 10px; background: #8e949f; border-width: 1.2px; border-color: col-outline; Rectangle { x: 3px; y: 3px; width: 14px; height: 14px; border-radius: 7px; background: col-btn; } }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #e8ecf2; commands: "M 292.80 216.00 L 294.28 216.00 L 294.28 220.60 L 301.72 220.60 L 301.72 216.00 L 303.20 216.00 L 298.00 211.20 Z"; }
+
+        // Twin Raw Stick Discs flanking the two Joy-Cons
+        RawStickDisc { x: 26px; y: 204px; disc-size: 84px; axis-x: axes[0]; axis-y: axes[1]; pressed: lit[4]; }
+        RawStickDisc { x: 386px; y: 204px; disc-size: 84px; axis-x: axes[2]; axis-y: axes[3]; pressed: lit[5]; }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 3. SINGLE LEFT JOY-CON (exact Eden DrawLeftController + SL/SR rail)
+    // ═════════════════════════════════════════════════════════════════════════
+    if is-left: Rectangle {
+        width: 496px; height: 312px; background: transparent;
+
+        Path { x: 0px; y: lit[6] ? 2px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[6] ? col-lit : (selected-index == 6 ? col-sel : col-btn); stroke: selected-index == 6 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 262.25 18.67 L 260.45 18.83 L 258.81 19.00 L 257.01 19.16 L 255.37 19.49 L 253.57 19.81 L 251.93 20.14 L 250.13 20.63 L 248.49 20.96 L 246.85 21.62 L 245.22 22.11 L 243.58 22.76 L 240.47 24.07 L 238.83 24.89 L 237.36 25.71 L 235.72 26.53 L 234.24 27.35 L 232.77 28.33 L 231.30 29.15 L 229.82 30.13 L 228.51 31.28 L 227.04 32.26 L 225.73 33.41 L 220.65 37.99 L 219.51 39.30 L 218.20 40.61 L 217.21 41.92 L 216.07 43.23 L 215.08 44.71 L 213.12 47.49 L 212.30 49.13 L 211.48 50.60 L 210.83 52.24 L 209.68 55.51 L 210.17 57.15 L 211.81 57.32 L 213.45 56.82 L 215.08 56.01 L 216.56 55.35 L 218.20 54.53 L 219.67 53.71 L 221.31 52.89 L 222.78 52.24 L 224.42 51.42 L 225.89 50.60 L 229.00 48.96 L 230.48 48.31 L 232.12 47.49 L 233.59 46.67 L 235.23 45.85 L 236.70 45.20 L 238.34 44.38 L 239.81 43.56 L 241.45 42.74 L 242.92 42.09 L 244.56 41.27 L 246.03 40.45 L 247.67 39.63 L 249.15 38.97 L 250.78 38.16 L 252.26 37.34 L 253.90 36.52 L 255.37 35.86 L 257.01 35.04 L 258.48 34.23 L 260.12 33.41 L 261.59 32.75 L 263.23 31.93 L 264.70 31.11 L 266.34 30.29 L 267.81 29.64 L 269.45 28.82 L 270.93 28.00 L 272.56 27.18 L 274.04 26.53 L 275.51 25.71 L 277.15 24.89 L 278.62 24.07 L 280.26 23.42 L 281.73 22.60 L 282.88 21.45 L 282.72 19.81 L 281.24 18.67 L 279.61 18.67 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: joy-left-color; stroke: col-outline; stroke-width: 1.4px; commands: "M 297.95 25.87 L 297.95 27.51 L 297.95 295.26 L 297.95 295.26 L 259.79 295.09 L 258.15 294.93 L 254.88 294.44 L 253.24 294.11 L 251.44 293.78 L 249.97 293.46 L 248.33 292.97 L 246.69 292.31 L 245.05 291.82 L 243.58 291.16 L 241.94 290.51 L 240.47 289.69 L 238.99 289.04 L 237.52 288.22 L 236.05 287.23 L 234.57 286.42 L 233.26 285.43 L 230.48 283.30 L 229.33 282.32 L 228.02 281.18 L 225.56 278.88 L 224.42 277.57 L 223.27 276.43 L 222.13 275.12 L 221.14 273.81 L 220.16 272.33 L 219.18 271.02 L 218.20 269.55 L 217.21 268.24 L 216.39 266.76 L 214.10 262.34 L 213.45 260.71 L 212.79 259.23 L 212.14 257.59 L 210.99 254.48 L 210.50 252.84 L 210.17 251.21 L 209.19 246.13 L 209.03 244.49 L 208.70 239.42 L 208.70 237.78 L 208.70 74.18 L 208.86 72.38 L 209.03 70.74 L 209.35 69.11 L 210.83 62.56 L 211.32 60.92 L 212.46 57.81 L 213.12 56.17 L 213.77 54.70 L 214.59 53.22 L 217.21 48.80 L 218.20 47.49 L 219.18 46.02 L 220.16 44.71 L 221.31 43.40 L 222.29 42.25 L 223.60 40.94 L 227.20 37.50 L 228.51 36.35 L 229.82 35.37 L 231.13 34.23 L 232.44 33.24 L 233.92 32.42 L 235.39 31.44 L 236.70 30.62 L 238.17 29.80 L 241.29 28.17 L 242.76 27.51 L 244.23 26.69 L 245.87 26.04 L 247.34 25.55 L 248.98 24.89 L 250.62 24.40 L 255.53 23.09 L 257.17 22.76 L 260.45 22.27 L 262.08 22.11 L 263.88 22.11 L 297.95 22.60 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-slider; stroke: col-outline; stroke-width: 1.2px; commands: "M 298.28 35.13 L 298.28 36.05 L 298.28 254.78 L 299.21 254.78 L 300.53 255.39 L 300.53 256.32 L 300.84 265.11 L 301.25 265.93 L 301.97 266.64 L 302.89 266.64 L 305.75 266.54 L 306.36 265.93 L 306.36 264.90 L 306.36 220.22 L 305.85 219.30 L 306.36 218.38 L 304.83 217.66 L 302.99 216.23 L 302.99 215.41 L 302.99 214.49 L 302.99 191.28 L 304.22 190.67 L 304.93 189.95 L 305.55 189.13 L 305.95 188.31 L 306.36 187.39 L 306.36 186.37 L 306.36 185.45 L 306.36 108.55 L 305.85 107.63 L 306.36 106.81 L 304.73 106.10 L 302.99 105.48 L 302.99 104.77 L 302.99 103.85 L 302.99 102.93 L 302.99 80.64 L 302.99 79.82 L 304.62 79.10 L 305.75 77.57 L 306.16 76.65 L 306.36 75.73 L 306.36 74.81 L 306.36 73.78 L 306.36 35.13 L 306.36 35.13 L 303.81 35.13 Z"; }
+        TouchArea { x: 215px; y: 20px; width: 80px; height: 24px; clicked => { root.pick(6); } }
+
+        // Side Rail View with clickable SL (16) & SR (17) + 4 Player LEDs
+        Rectangle {
+            x: 374px; y: 38px; width: 28px; height: 232px; border-radius: 5px;
+            background: col-slider; border-width: 1.4px; border-color: col-outline;
+            // SL (index 16)
+            Rectangle {
+                x: 4px; y: 40px; width: 20px; height: 32px; border-radius: 4px;
+                background: lit[16] ? col-lit : (selected-index == 16 ? col-sel : col-btn);
+                border-width: 1.2px; border-color: selected-index == 16 ? #ffffff : col-outline;
+                Text { text: "SL"; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.pick(16); } }
+            }
+            // 4 LEDs
+            Rectangle { x: 11px; y: 88px; width: 6px; height: 6px; border-radius: 1px; background: Theme.status-ok; }
+            Rectangle { x: 11px; y: 100px; width: 6px; height: 6px; border-radius: 1px; background: #26292e; }
+            Rectangle { x: 11px; y: 112px; width: 6px; height: 6px; border-radius: 1px; background: #26292e; }
+            Rectangle { x: 11px; y: 124px; width: 6px; height: 6px; border-radius: 1px; background: #26292e; }
+            // SR (index 17)
+            Rectangle {
+                x: 4px; y: 152px; width: 20px; height: 32px; border-radius: 4px;
+                background: lit[17] ? col-lit : (selected-index == 17 ? col-sel : col-btn);
+                border-width: 1.2px; border-color: selected-index == 17 ? #ffffff : col-outline;
+                Text { text: "SR"; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.pick(17); } }
+            }
+        }
+
+        // ZL badge
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[8] ? col-lit : (selected-index == 8 ? col-sel : col-btn); stroke: selected-index == 8 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 102.50 31.40 L 102.20 31.40 L 101.30 31.50 L 99.90 31.70 L 99.40 31.80 L 98.80 32.00 L 98.50 32.10 L 98.10 32.20 L 97.40 32.50 L 97.00 32.70 L 96.80 32.80 L 96.60 32.90 L 96.20 33.10 L 96.00 33.20 L 95.80 33.30 L 95.60 33.50 L 95.40 33.60 L 95.20 33.70 L 94.40 34.30 L 94.20 34.40 L 94.10 34.60 L 93.90 34.70 L 93.20 35.40 L 93.00 35.50 L 92.90 35.70 L 92.40 36.20 L 92.30 36.40 L 91.90 37.00 L 91.70 37.20 L 91.60 37.40 L 91.50 37.60 L 91.20 38.00 L 91.10 38.20 L 91.00 38.40 L 90.90 38.60 L 90.80 38.80 L 90.70 39.00 L 90.60 39.20 L 90.50 39.40 L 90.40 39.60 L 90.30 39.90 L 90.20 40.10 L 90.10 40.50 L 90.00 40.70 L 89.90 41.00 L 89.80 41.40 L 89.80 41.70 L 89.70 41.90 L 89.70 42.10 L 89.60 42.60 L 89.50 42.80 L 89.40 43.70 L 89.40 44.00 L 89.70 57.90 L 125.00 57.80 L 125.00 57.60 L 124.40 32.60 L 124.30 32.40 L 124.10 32.20 L 123.70 32.00 L 123.50 31.90 L 123.10 31.70 L 122.60 31.60 L 121.40 31.50 Z"; }
+        Text { x: 86px; y: 32px; width: 44px; height: 24px; text: "ZL"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 86px; y: 28px; width: 44px; height: 32px; clicked => { root.pick(8); } }
+
+        // 3D Gyroscope Cube (above raw stick disc when available)
+        if motion-available && cube-path != "": Path {
+            x: 84px; y: 104px; width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            fill: transparent; stroke: #c5d0de; stroke-width: 1.5px;
+            commands: cube-path;
+        }
+
+        // Left Stick at (+9, -69)*0.92 = (256, 92)
+        Rectangle {
+            property <bool> stick-sel: selected-index == 4 || (selected-index >= 18 && selected-index <= 21);
+            property <bool> stick-lit: lit[4] || lit[18] || lit[19] || lit[20] || lit[21];
+            x: 232px; y: 68px; width: 48px; height: 48px; border-radius: 24px;
+            background: transparent; border-width: stick-sel || stick-lit ? 2px : 1.3px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[0]));
+                property <float> dy: max(-1.0, min(1.0, axes[1]));
+                x: 4px + dx * 8px; y: 4px - dy * 8px; width: 40px; height: 40px; border-radius: 20px;
+                background: lit[4] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1.3px; border-color: col-outline;
+                Rectangle { x: 6px; y: 6px; width: 28px; height: 28px; border-radius: 14px; background: lit[4] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); border-width: 1px; border-color: col-outline; }
+            }
+            TouchArea { clicked => { root.pick(4); } }
+        }
+
+        // 4-circle D-Pad at (256, 169)
+        Rectangle { x: 246px; y: 138px; width: 20px; height: 20px; border-radius: 10px; background: lit[13] ? col-lit : (selected-index == 13 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 13 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(13); } } }
+        Rectangle { x: 267px; y: 159px; width: 20px; height: 20px; border-radius: 10px; background: lit[14] ? col-lit : (selected-index == 14 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 14 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(14); } } }
+        Rectangle { x: 246px; y: 180px; width: 20px; height: 20px; border-radius: 10px; background: lit[15] ? col-lit : (selected-index == 15 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 15 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(15); } } }
+        Rectangle { x: 225px; y: 159px; width: 20px; height: 20px; border-radius: 10px; background: lit[12] ? col-lit : (selected-index == 12 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 12 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(12); } } }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 256.28 144.42 L 252.98 149.92 L 259.58 149.92 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 280.74 168.88 L 275.24 165.58 L 275.24 172.18 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 256.28 193.34 L 252.98 187.84 L 259.58 187.84 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #ffffff; commands: "M 231.82 168.88 L 237.32 165.58 L 237.32 172.18 Z"; }
+
+        // Minus + Screenshot
+        Rectangle { x: 277px; y: 46px; width: 15px; height: 4px; border-radius: 1px; background: lit[11] ? col-lit : (selected-index == 11 ? col-sel : col-btn); border-width: 1px; border-color: col-outline; TouchArea { x: -4px; y: -6px; width: 23px; height: 16px; clicked => { root.pick(11); } } }
+        Rectangle { x: 265px; y: 215px; width: 14px; height: 14px; border-radius: 2.5px; background: col-btn; border-width: 1.2px; border-color: col-outline; Rectangle { x: 3px; y: 3px; width: 8px; height: 8px; border-radius: 4px; background: #1c1f24; } }
+
+        // Left Raw Stick Disc
+        RawStickDisc { x: 64px; y: 202px; disc-size: 88px; axis-x: axes[0]; axis-y: axes[1]; pressed: lit[4]; }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 4. SINGLE RIGHT JOY-CON (exact mirror of Eden DrawLeftController + SL/SR rail)
+    // ═════════════════════════════════════════════════════════════════════════
+    if is-right: Rectangle {
+        width: 496px; height: 312px; background: transparent;
+
+        Path { x: 0px; y: lit[7] ? 2px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[7] ? col-lit : (selected-index == 7 ? col-sel : col-btn); stroke: selected-index == 7 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 233.75 18.67 L 235.55 18.83 L 237.19 19.00 L 238.99 19.16 L 240.63 19.49 L 242.43 19.81 L 244.07 20.14 L 245.87 20.63 L 247.51 20.96 L 249.15 21.62 L 250.78 22.11 L 252.42 22.76 L 255.53 24.07 L 257.17 24.89 L 258.64 25.71 L 260.28 26.53 L 261.76 27.35 L 263.23 28.33 L 264.70 29.15 L 266.18 30.13 L 267.49 31.28 L 268.96 32.26 L 270.27 33.41 L 275.35 37.99 L 276.49 39.30 L 277.80 40.61 L 278.79 41.92 L 279.93 43.23 L 280.92 44.71 L 282.88 47.49 L 283.70 49.13 L 284.52 50.60 L 285.17 52.24 L 286.32 55.51 L 285.83 57.15 L 284.19 57.32 L 282.55 56.82 L 280.92 56.01 L 279.44 55.35 L 277.80 54.53 L 276.33 53.71 L 274.69 52.89 L 273.22 52.24 L 271.58 51.42 L 270.11 50.60 L 267.00 48.96 L 265.52 48.31 L 263.88 47.49 L 262.41 46.67 L 260.77 45.85 L 259.30 45.20 L 257.66 44.38 L 256.19 43.56 L 254.55 42.74 L 253.08 42.09 L 251.44 41.27 L 249.97 40.45 L 248.33 39.63 L 246.85 38.97 L 245.22 38.16 L 243.74 37.34 L 242.10 36.52 L 240.63 35.86 L 238.99 35.04 L 237.52 34.23 L 235.88 33.41 L 234.41 32.75 L 232.77 31.93 L 231.30 31.11 L 229.66 30.29 L 228.19 29.64 L 226.55 28.82 L 225.07 28.00 L 223.44 27.18 L 221.96 26.53 L 220.49 25.71 L 218.85 24.89 L 217.38 24.07 L 215.74 23.42 L 214.27 22.60 L 213.12 21.45 L 213.28 19.81 L 214.76 18.67 L 216.39 18.67 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: joy-right-color; stroke: col-outline; stroke-width: 1.4px; commands: "M 198.05 25.87 L 198.05 27.51 L 198.05 295.26 L 198.05 295.26 L 236.21 295.09 L 237.85 294.93 L 241.12 294.44 L 242.76 294.11 L 244.56 293.78 L 246.03 293.46 L 247.67 292.97 L 249.31 292.31 L 250.95 291.82 L 252.42 291.16 L 254.06 290.51 L 255.53 289.69 L 257.01 289.04 L 258.48 288.22 L 259.95 287.23 L 261.43 286.42 L 262.74 285.43 L 265.52 283.30 L 266.67 282.32 L 267.98 281.18 L 270.44 278.88 L 271.58 277.57 L 272.73 276.43 L 273.87 275.12 L 274.86 273.81 L 275.84 272.33 L 276.82 271.02 L 277.80 269.55 L 278.79 268.24 L 279.61 266.76 L 281.90 262.34 L 282.55 260.71 L 283.21 259.23 L 283.86 257.59 L 285.01 254.48 L 285.50 252.84 L 285.83 251.21 L 286.81 246.13 L 286.97 244.49 L 287.30 239.42 L 287.30 237.78 L 287.30 74.18 L 287.14 72.38 L 286.97 70.74 L 286.65 69.11 L 285.17 62.56 L 284.68 60.92 L 283.54 57.81 L 282.88 56.17 L 282.23 54.70 L 281.41 53.22 L 278.79 48.80 L 277.80 47.49 L 276.82 46.02 L 275.84 44.71 L 274.69 43.40 L 273.71 42.25 L 272.40 40.94 L 268.80 37.50 L 267.49 36.35 L 266.18 35.37 L 264.87 34.23 L 263.56 33.24 L 262.08 32.42 L 260.61 31.44 L 259.30 30.62 L 257.83 29.80 L 254.71 28.17 L 253.24 27.51 L 251.77 26.69 L 250.13 26.04 L 248.66 25.55 L 247.02 24.89 L 245.38 24.40 L 240.47 23.09 L 238.83 22.76 L 235.55 22.27 L 233.92 22.11 L 232.12 22.11 L 198.05 22.60 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-slider; stroke: col-outline; stroke-width: 1.2px; commands: "M 197.72 35.13 L 197.72 36.05 L 197.72 254.78 L 196.79 254.78 L 195.47 255.39 L 195.47 256.32 L 195.16 265.11 L 194.75 265.93 L 194.03 266.64 L 193.11 266.64 L 190.25 266.54 L 189.64 265.93 L 189.64 264.90 L 189.64 220.22 L 190.15 219.30 L 189.64 218.38 L 191.17 217.66 L 193.01 216.23 L 193.01 215.41 L 193.01 214.49 L 193.01 191.28 L 191.78 190.67 L 191.07 189.95 L 190.45 189.13 L 190.05 188.31 L 189.64 187.39 L 189.64 186.37 L 189.64 185.45 L 189.64 108.55 L 190.15 107.63 L 189.64 106.81 L 191.27 106.10 L 193.01 105.48 L 193.01 104.77 L 193.01 103.85 L 193.01 102.93 L 193.01 80.64 L 193.01 79.82 L 191.38 79.10 L 190.25 77.57 L 189.84 76.65 L 189.64 75.73 L 189.64 74.81 L 189.64 73.78 L 189.64 35.13 L 189.64 35.13 L 192.19 35.13 Z"; }
+        TouchArea { x: 200px; y: 20px; width: 80px; height: 24px; clicked => { root.pick(7); } }
+
+        // Side Rail View with clickable SR (17) & SL (16) + 4 Player LEDs
+        Rectangle {
+            x: 94px; y: 38px; width: 28px; height: 232px; border-radius: 5px;
+            background: col-slider; border-width: 1.4px; border-color: col-outline;
+            Rectangle {
+                x: 4px; y: 40px; width: 20px; height: 32px; border-radius: 4px;
+                background: lit[17] ? col-lit : (selected-index == 17 ? col-sel : col-btn);
+                border-width: 1.2px; border-color: selected-index == 17 ? #ffffff : col-outline;
+                Text { text: "SR"; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.pick(17); } }
+            }
+            Rectangle { x: 11px; y: 88px; width: 6px; height: 6px; border-radius: 1px; background: Theme.status-ok; }
+            Rectangle { x: 11px; y: 100px; width: 6px; height: 6px; border-radius: 1px; background: #26292e; }
+            Rectangle { x: 11px; y: 112px; width: 6px; height: 6px; border-radius: 1px; background: #26292e; }
+            Rectangle { x: 11px; y: 124px; width: 6px; height: 6px; border-radius: 1px; background: #26292e; }
+            Rectangle {
+                x: 4px; y: 152px; width: 20px; height: 32px; border-radius: 4px;
+                background: lit[16] ? col-lit : (selected-index == 16 ? col-sel : col-btn);
+                border-width: 1.2px; border-color: selected-index == 16 ? #ffffff : col-outline;
+                Text { text: "SL"; color: #ffffff; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                TouchArea { clicked => { root.pick(16); } }
+            }
+        }
+
+        // ZR badge
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[9] ? col-lit : (selected-index == 9 ? col-sel : col-btn); stroke: selected-index == 9 ? #ffffff : col-outline; stroke-width: 1.4px; commands: "M 393.50 31.40 L 393.80 31.40 L 394.70 31.50 L 396.10 31.70 L 396.60 31.80 L 397.20 32.00 L 397.50 32.10 L 397.90 32.20 L 398.60 32.50 L 399.00 32.70 L 399.20 32.80 L 399.40 32.90 L 399.80 33.10 L 400.00 33.20 L 400.20 33.30 L 400.40 33.50 L 400.60 33.60 L 400.80 33.70 L 401.60 34.30 L 401.80 34.40 L 401.90 34.60 L 402.10 34.70 L 402.80 35.40 L 403.00 35.50 L 403.10 35.70 L 403.60 36.20 L 403.70 36.40 L 404.10 37.00 L 404.30 37.20 L 404.40 37.40 L 404.50 37.60 L 404.80 38.00 L 404.90 38.20 L 405.00 38.40 L 405.10 38.60 L 405.20 38.80 L 405.30 39.00 L 405.40 39.20 L 405.50 39.40 L 405.60 39.60 L 405.70 39.90 L 405.80 40.10 L 405.90 40.50 L 406.00 40.70 L 406.10 41.00 L 406.20 41.40 L 406.20 41.70 L 406.30 41.90 L 406.30 42.10 L 406.40 42.60 L 406.50 42.80 L 406.60 43.70 L 406.60 44.00 L 406.30 57.90 L 371.00 57.80 L 371.00 57.60 L 371.60 32.60 L 371.70 32.40 L 371.90 32.20 L 372.30 32.00 L 372.50 31.90 L 372.90 31.70 L 373.40 31.60 L 374.60 31.50 Z"; }
+        Text { x: 366px; y: 32px; width: 44px; height: 24px; text: "ZR"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 366px; y: 28px; width: 44px; height: 32px; clicked => { root.pick(9); } }
+
+        // 3D Gyroscope Cube (above raw stick disc when available)
+        if motion-available && cube-path != "": Path {
+            x: 364px; y: 104px; width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            fill: transparent; stroke: #c5d0de; stroke-width: 1.5px;
+            commands: cube-path;
+        }
+
+        // Face Buttons X/Y/A/B at (240, 92)
+        Rectangle { x: 230px; y: 61px; width: 20px; height: 20px; border-radius: 10px; background: lit[2] ? col-lit : (selected-index == 2 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 2 ? #ffffff : col-outline; Text { text: "X"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(2); } } }
+        Rectangle { x: 209px; y: 82px; width: 20px; height: 20px; border-radius: 10px; background: lit[3] ? col-lit : (selected-index == 3 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 3 ? #ffffff : col-outline; Text { text: "Y"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(3); } } }
+        Rectangle { x: 251px; y: 82px; width: 20px; height: 20px; border-radius: 10px; background: lit[0] ? col-lit : (selected-index == 0 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 0 ? #ffffff : col-outline; Text { text: "A"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(0); } } }
+        Rectangle { x: 230px; y: 103px; width: 20px; height: 20px; border-radius: 10px; background: lit[1] ? col-lit : (selected-index == 1 ? col-sel : col-btn); border-width: 1.2px; border-color: selected-index == 1 ? #ffffff : col-outline; Text { text: "B"; color: #ffffff; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(1); } } }
+
+        // Right Stick at (240, 169)
+        Rectangle {
+            property <bool> stick-sel: selected-index == 5 || (selected-index >= 22 && selected-index <= 25);
+            property <bool> stick-lit: lit[5] || lit[22] || lit[23] || lit[24] || lit[25];
+            x: 216px; y: 145px; width: 48px; height: 48px; border-radius: 24px;
+            background: transparent; border-width: stick-sel || stick-lit ? 2px : 1.3px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[2]));
+                property <float> dy: max(-1.0, min(1.0, axes[3]));
+                x: 4px + dx * 8px; y: 4px - dy * 8px; width: 40px; height: 40px; border-radius: 20px;
+                background: lit[5] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1.3px; border-color: col-outline;
+                Rectangle { x: 6px; y: 6px; width: 28px; height: 28px; border-radius: 14px; background: lit[5] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); border-width: 1px; border-color: col-outline; }
+            }
+            TouchArea { clicked => { root.pick(5); } }
+        }
+
+        // Plus + Home
+        Rectangle { x: 204px; y: 46px; width: 15px; height: 4px; border-radius: 1px; background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); }
+        Rectangle { x: 209.5px; y: 40.5px; width: 4px; height: 15px; border-radius: 1px; background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); TouchArea { x: -8px; y: -4px; width: 20px; height: 23px; clicked => { root.pick(10); } } }
+        Rectangle { x: 214px; y: 211px; width: 20px; height: 20px; border-radius: 10px; background: #8e949f; border-width: 1.2px; border-color: col-outline; Rectangle { x: 3px; y: 3px; width: 14px; height: 14px; border-radius: 7px; background: col-btn; } }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #e8ecf2; commands: "M 219.14 221.32 L 220.55 221.32 L 220.55 225.69 L 227.61 225.69 L 227.61 221.32 L 229.02 221.32 L 224.08 216.76 Z"; }
+
+        // Right Raw Stick Disc
+        RawStickDisc { x: 344px; y: 202px; disc-size: 88px; axis-x: axes[2]; axis-y: axes[3]; pressed: lit[5]; }
+    }
+
+    // ═════════════════════════════════════════════════════════════════════════
+    // 5. HANDHELD MODE (exact Eden DrawHandheldController)
+    // ═════════════════════════════════════════════════════════════════════════
+    if is-handheld: Rectangle {
+        width: 496px; height: 312px; background: transparent;
+
+        Path { x: 0px; y: lit[6] ? 1px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[6] ? col-lit : (selected-index == 6 ? col-sel : col-btn); stroke: selected-index == 6 ? #ffffff : col-outline; stroke-width: 1.2px; commands: "M 81.20 80.70 L 80.10 80.80 L 79.10 80.90 L 78.00 81.00 L 77.00 81.20 L 75.90 81.40 L 74.90 81.60 L 73.80 81.90 L 72.80 82.10 L 71.80 82.50 L 70.80 82.80 L 69.80 83.20 L 67.90 84.00 L 66.90 84.50 L 66.00 85.00 L 65.00 85.50 L 64.10 86.00 L 63.20 86.60 L 62.30 87.10 L 61.40 87.70 L 60.60 88.40 L 59.70 89.00 L 58.90 89.70 L 55.80 92.50 L 55.10 93.30 L 54.30 94.10 L 53.70 94.90 L 53.00 95.70 L 52.40 96.60 L 51.20 98.30 L 50.70 99.30 L 50.20 100.20 L 49.80 101.20 L 49.10 103.20 L 49.40 104.20 L 50.40 104.30 L 51.40 104.00 L 52.40 103.50 L 53.30 103.10 L 54.30 102.60 L 55.20 102.10 L 56.20 101.60 L 57.10 101.20 L 58.10 100.70 L 59.00 100.20 L 60.90 99.20 L 61.80 98.80 L 62.80 98.30 L 63.70 97.80 L 64.70 97.30 L 65.60 96.90 L 66.60 96.40 L 67.50 95.90 L 68.50 95.40 L 69.40 95.00 L 70.40 94.50 L 71.30 94.00 L 72.30 93.50 L 73.20 93.10 L 74.20 92.60 L 75.10 92.10 L 76.10 91.60 L 77.00 91.20 L 78.00 90.70 L 78.90 90.20 L 79.90 89.70 L 80.80 89.30 L 81.80 88.80 L 82.70 88.30 L 83.70 87.80 L 84.60 87.40 L 85.60 86.90 L 86.50 86.40 L 87.50 85.90 L 88.40 85.50 L 89.30 85.00 L 90.30 84.50 L 91.20 84.00 L 92.20 83.60 L 93.10 83.10 L 93.80 82.40 L 93.70 81.40 L 92.80 80.70 L 91.80 80.70 Z"; }
+        Path { x: 0px; y: lit[7] ? 1px : 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[7] ? col-lit : (selected-index == 7 ? col-sel : col-btn); stroke: selected-index == 7 ? #ffffff : col-outline; stroke-width: 1.2px; commands: "M 414.80 80.70 L 415.90 80.80 L 416.90 80.90 L 418.00 81.00 L 419.00 81.20 L 420.10 81.40 L 421.10 81.60 L 422.20 81.90 L 423.20 82.10 L 424.20 82.50 L 425.20 82.80 L 426.20 83.20 L 428.10 84.00 L 429.10 84.50 L 430.00 85.00 L 431.00 85.50 L 431.90 86.00 L 432.80 86.60 L 433.70 87.10 L 434.60 87.70 L 435.40 88.40 L 436.30 89.00 L 437.10 89.70 L 440.20 92.50 L 440.90 93.30 L 441.70 94.10 L 442.30 94.90 L 443.00 95.70 L 443.60 96.60 L 444.80 98.30 L 445.30 99.30 L 445.80 100.20 L 446.20 101.20 L 446.90 103.20 L 446.60 104.20 L 445.60 104.30 L 444.60 104.00 L 443.60 103.50 L 442.70 103.10 L 441.70 102.60 L 440.80 102.10 L 439.80 101.60 L 438.90 101.20 L 437.90 100.70 L 437.00 100.20 L 435.10 99.20 L 434.20 98.80 L 433.20 98.30 L 432.30 97.80 L 431.30 97.30 L 430.40 96.90 L 429.40 96.40 L 428.50 95.90 L 427.50 95.40 L 426.60 95.00 L 425.60 94.50 L 424.70 94.00 L 423.70 93.50 L 422.80 93.10 L 421.80 92.60 L 420.90 92.10 L 419.90 91.60 L 419.00 91.20 L 418.00 90.70 L 417.10 90.20 L 416.10 89.70 L 415.20 89.30 L 414.20 88.80 L 413.30 88.30 L 412.30 87.80 L 411.40 87.40 L 410.40 86.90 L 409.50 86.40 L 408.50 85.90 L 407.60 85.50 L 406.70 85.00 L 405.70 84.50 L 404.80 84.00 L 403.80 83.60 L 402.90 83.10 L 402.20 82.40 L 402.30 81.40 L 403.20 80.70 L 404.20 80.70 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: joy-left-color; stroke: col-outline; stroke-width: 1.2px; commands: "M 103.00 85.10 L 103.00 86.10 L 103.00 249.60 L 103.00 249.60 L 79.70 249.50 L 78.70 249.40 L 76.70 249.10 L 75.70 248.90 L 74.60 248.70 L 73.70 248.50 L 72.70 248.20 L 71.70 247.80 L 70.70 247.50 L 69.80 247.10 L 68.80 246.70 L 67.90 246.20 L 67.00 245.80 L 66.10 245.30 L 65.20 244.70 L 64.30 244.20 L 63.50 243.60 L 61.80 242.30 L 61.10 241.70 L 60.30 241.00 L 58.80 239.60 L 58.10 238.80 L 57.40 238.10 L 56.70 237.30 L 56.10 236.50 L 55.50 235.60 L 54.90 234.80 L 54.30 233.90 L 53.70 233.10 L 53.20 232.20 L 51.80 229.50 L 51.40 228.50 L 51.00 227.60 L 50.60 226.60 L 49.90 224.70 L 49.60 223.70 L 49.40 222.70 L 48.80 219.60 L 48.70 218.60 L 48.50 215.50 L 48.50 214.50 L 48.50 114.60 L 48.60 113.50 L 48.70 112.50 L 48.90 111.50 L 49.80 107.50 L 50.10 106.50 L 50.80 104.60 L 51.20 103.60 L 51.60 102.70 L 52.10 101.80 L 53.70 99.10 L 54.30 98.30 L 54.90 97.40 L 55.50 96.60 L 56.20 95.80 L 56.80 95.10 L 57.60 94.30 L 59.80 92.20 L 60.60 91.50 L 61.40 90.90 L 62.20 90.20 L 63.00 89.60 L 63.90 89.10 L 64.80 88.50 L 65.60 88.00 L 66.50 87.50 L 68.40 86.50 L 69.30 86.10 L 70.20 85.60 L 71.20 85.20 L 72.10 84.90 L 73.10 84.50 L 74.10 84.20 L 77.10 83.40 L 78.10 83.20 L 80.10 82.90 L 81.10 82.80 L 82.20 82.80 L 103.00 83.10 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: joy-right-color; stroke: col-outline; stroke-width: 1.2px; commands: "M 393.00 85.10 L 393.00 86.10 L 393.00 249.60 L 393.00 249.60 L 416.30 249.50 L 417.30 249.40 L 419.30 249.10 L 420.30 248.90 L 421.40 248.70 L 422.30 248.50 L 423.30 248.20 L 424.30 247.80 L 425.30 247.50 L 426.20 247.10 L 427.20 246.70 L 428.10 246.20 L 429.00 245.80 L 429.90 245.30 L 430.80 244.70 L 431.70 244.20 L 432.50 243.60 L 434.20 242.30 L 434.90 241.70 L 435.70 241.00 L 437.20 239.60 L 437.90 238.80 L 438.60 238.10 L 439.30 237.30 L 439.90 236.50 L 440.50 235.60 L 441.10 234.80 L 441.70 233.90 L 442.30 233.10 L 442.80 232.20 L 444.20 229.50 L 444.60 228.50 L 445.00 227.60 L 445.40 226.60 L 446.10 224.70 L 446.40 223.70 L 446.60 222.70 L 447.20 219.60 L 447.30 218.60 L 447.50 215.50 L 447.50 214.50 L 447.50 114.60 L 447.40 113.50 L 447.30 112.50 L 447.10 111.50 L 446.20 107.50 L 445.90 106.50 L 445.20 104.60 L 444.80 103.60 L 444.40 102.70 L 443.90 101.80 L 442.30 99.10 L 441.70 98.30 L 441.10 97.40 L 440.50 96.60 L 439.80 95.80 L 439.20 95.10 L 438.40 94.30 L 436.20 92.20 L 435.40 91.50 L 434.60 90.90 L 433.80 90.20 L 433.00 89.60 L 432.10 89.10 L 431.20 88.50 L 430.40 88.00 L 429.50 87.50 L 427.60 86.50 L 426.70 86.10 L 425.80 85.60 L 424.80 85.20 L 423.90 84.90 L 422.90 84.50 L 421.90 84.20 L 418.90 83.40 L 417.90 83.20 L 415.90 82.90 L 414.90 82.80 L 413.80 82.80 L 393.00 83.10 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-btn; stroke: col-outline; stroke-width: 1px; commands: "M 165.52 81.05 L 165.47 81.05 L 141.31 81.04 L 141.27 81.02 L 141.22 80.99 L 141.19 80.95 L 141.17 80.90 L 141.17 80.85 L 141.18 80.07 L 141.19 80.01 L 141.20 79.96 L 141.22 79.92 L 141.24 79.87 L 141.27 79.82 L 141.30 79.78 L 141.40 79.66 L 141.44 79.63 L 141.49 79.60 L 141.53 79.58 L 141.58 79.55 L 141.63 79.53 L 141.68 79.52 L 141.83 79.50 L 149.10 79.52 L 149.14 79.55 L 149.17 79.59 L 149.19 79.64 L 149.20 79.69 L 149.20 79.74 L 149.21 79.95 L 157.74 79.90 L 157.74 79.85 L 157.75 79.64 L 157.77 79.59 L 157.80 79.55 L 157.84 79.52 L 157.89 79.50 L 165.21 79.51 L 165.26 79.52 L 165.31 79.54 L 165.36 79.55 L 165.41 79.58 L 165.45 79.60 L 165.50 79.63 L 165.54 79.67 L 165.58 79.70 L 165.61 79.74 L 165.70 79.87 L 165.72 79.92 L 165.75 80.02 L 165.76 80.07 L 165.77 80.17 L 165.77 80.22 L 165.76 80.90 L 165.74 80.95 L 165.71 80.99 L 165.67 81.03 L 165.62 81.05 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: col-shell; commands: "M 110.70 82.10 L 110.40 82.20 L 110.20 82.40 L 110.00 82.70 L 109.90 82.90 L 109.90 83.20 L 109.80 85.30 L 109.80 85.60 L 109.70 85.90 L 109.30 86.70 L 109.10 87.00 L 109.00 87.20 L 108.80 87.50 L 108.50 87.70 L 108.30 87.90 L 108.10 88.00 L 107.80 88.20 L 107.50 88.30 L 107.30 88.40 L 107.00 88.50 L 106.10 88.70 L 105.80 88.70 L 105.50 88.80 L 105.00 89.10 L 104.80 89.30 L 104.70 89.60 L 105.00 89.90 L 105.00 249.30 L 105.00 249.60 L 105.30 249.80 L 105.60 249.90 L 105.80 249.90 L 391.00 249.60 L 391.10 249.40 L 391.30 249.10 L 391.00 248.80 L 391.00 89.10 L 390.80 88.90 L 390.50 88.80 L 389.90 88.70 L 389.60 88.70 L 389.30 88.60 L 389.10 88.60 L 388.80 88.50 L 388.50 88.30 L 388.20 88.20 L 388.00 88.00 L 387.70 87.90 L 387.50 87.70 L 387.10 87.20 L 386.90 87.00 L 386.60 86.50 L 386.40 86.20 L 386.30 85.90 L 386.30 85.70 L 386.20 85.40 L 386.20 85.10 L 386.10 84.80 L 386.10 84.50 L 386.00 82.70 L 385.80 82.40 L 385.60 82.20 L 385.30 82.10 L 385.10 82.10 L 368.00 94.00 L 128.00 94.00 L 128.00 234.00 L 368.00 234.00 L 368.00 94.00 L 385.10 82.10 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: transparent; stroke: col-outline; stroke-width: 1.2px; commands: "M 110.70 82.10 L 110.40 82.20 L 110.20 82.40 L 110.00 82.70 L 109.90 82.90 L 109.90 83.20 L 109.80 85.30 L 109.80 85.60 L 109.70 85.90 L 109.30 86.70 L 109.10 87.00 L 109.00 87.20 L 108.80 87.50 L 108.50 87.70 L 108.30 87.90 L 108.10 88.00 L 107.80 88.20 L 107.50 88.30 L 107.30 88.40 L 107.00 88.50 L 106.10 88.70 L 105.80 88.70 L 105.50 88.80 L 105.00 89.10 L 104.80 89.30 L 104.70 89.60 L 105.00 89.90 L 105.00 249.30 L 105.00 249.60 L 105.30 249.80 L 105.60 249.90 L 105.80 249.90 L 391.00 249.60 L 391.10 249.40 L 391.30 249.10 L 391.00 248.80 L 391.00 89.10 L 390.80 88.90 L 390.50 88.80 L 389.90 88.70 L 389.60 88.70 L 389.30 88.60 L 389.10 88.60 L 388.80 88.50 L 388.50 88.30 L 388.20 88.20 L 388.00 88.00 L 387.70 87.90 L 387.50 87.70 L 387.10 87.20 L 386.90 87.00 L 386.60 86.50 L 386.40 86.20 L 386.30 85.90 L 386.30 85.70 L 386.20 85.40 L 386.20 85.10 L 386.10 84.80 L 386.10 84.50 L 386.00 82.70 L 385.80 82.40 L 385.60 82.20 L 385.30 82.10 L 385.10 82.10 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #1d2026; commands: "M 116.60 88.10 L 115.80 88.30 L 115.10 88.70 L 113.80 89.70 L 113.30 90.40 L 112.90 91.20 L 112.60 92.00 L 112.50 92.80 L 112.50 93.60 L 112.80 240.70 L 113.20 241.50 L 113.70 242.10 L 114.30 242.80 L 114.90 243.20 L 115.70 243.60 L 116.50 243.90 L 117.30 244.00 L 118.20 244.00 L 380.20 243.70 L 381.00 243.30 L 381.70 242.80 L 382.30 242.30 L 382.80 241.60 L 383.10 240.80 L 383.50 239.20 L 383.50 238.30 L 383.20 91.30 L 382.80 90.50 L 382.40 89.80 L 381.80 89.20 L 381.10 88.70 L 380.30 88.40 L 378.70 88.00 L 377.80 88.00 L 135.10 101.80 L 360.90 101.80 L 360.90 226.20 L 135.10 226.20 L 135.10 101.80 L 377.80 88.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: transparent; stroke: col-outline; stroke-width: 1.2px; commands: "M 116.60 88.10 L 115.80 88.30 L 115.10 88.70 L 113.80 89.70 L 113.30 90.40 L 112.90 91.20 L 112.60 92.00 L 112.50 92.80 L 112.50 93.60 L 112.80 240.70 L 113.20 241.50 L 113.70 242.10 L 114.30 242.80 L 114.90 243.20 L 115.70 243.60 L 116.50 243.90 L 117.30 244.00 L 118.20 244.00 L 380.20 243.70 L 381.00 243.30 L 381.70 242.80 L 382.30 242.30 L 382.80 241.60 L 383.10 240.80 L 383.50 239.20 L 383.50 238.30 L 383.20 91.30 L 382.80 90.50 L 382.40 89.80 L 381.80 89.20 L 381.10 88.70 L 380.30 88.40 L 378.70 88.00 L 377.80 88.00 Z"; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: transparent; stroke: #3a404c; stroke-width: 1px; commands: "M 360.90 101.80 L 360.90 226.20 L 135.10 226.20 L 135.10 101.80 Z"; }
+        TouchArea { x: 48px; y: 74px; width: 48px; height: 18px; clicked => { root.pick(6); } }
+        TouchArea { x: 400px; y: 74px; width: 48px; height: 18px; clicked => { root.pick(7); } }
+
+        // ZL / ZR badges above handheld shoulders
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[8] ? col-lit : (selected-index == 8 ? col-sel : col-btn); stroke: selected-index == 8 ? #ffffff : col-outline; stroke-width: 1.3px; commands: "M 46.50 33.40 L 46.20 33.40 L 45.30 33.50 L 43.90 33.70 L 43.40 33.80 L 42.80 34.00 L 42.50 34.10 L 42.10 34.20 L 41.40 34.50 L 41.00 34.70 L 40.80 34.80 L 40.60 34.90 L 40.20 35.10 L 40.00 35.20 L 39.80 35.30 L 39.60 35.50 L 39.40 35.60 L 39.20 35.70 L 38.40 36.30 L 38.20 36.40 L 38.10 36.60 L 37.90 36.70 L 37.20 37.40 L 37.00 37.50 L 36.90 37.70 L 36.40 38.20 L 36.30 38.40 L 35.90 39.00 L 35.70 39.20 L 35.60 39.40 L 35.50 39.60 L 35.20 40.00 L 35.10 40.20 L 35.00 40.40 L 34.90 40.60 L 34.80 40.80 L 34.70 41.00 L 34.60 41.20 L 34.50 41.40 L 34.40 41.60 L 34.30 41.90 L 34.20 42.10 L 34.10 42.50 L 34.00 42.70 L 33.90 43.00 L 33.80 43.40 L 33.80 43.70 L 33.70 43.90 L 33.70 44.10 L 33.60 44.60 L 33.50 44.80 L 33.40 45.70 L 33.40 46.00 L 33.70 59.90 L 69.00 59.80 L 69.00 59.60 L 68.40 34.60 L 68.30 34.40 L 68.10 34.20 L 67.70 34.00 L 67.50 33.90 L 67.10 33.70 L 66.60 33.60 L 65.40 33.50 Z"; }
+        Text { x: 30px; y: 34px; width: 44px; height: 24px; text: "ZL"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 30px; y: 30px; width: 44px; height: 32px; clicked => { root.pick(8); } }
+
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: lit[9] ? col-lit : (selected-index == 9 ? col-sel : col-btn); stroke: selected-index == 9 ? #ffffff : col-outline; stroke-width: 1.3px; commands: "M 449.50 33.40 L 449.80 33.40 L 450.70 33.50 L 452.10 33.70 L 452.60 33.80 L 453.20 34.00 L 453.50 34.10 L 453.90 34.20 L 454.60 34.50 L 455.00 34.70 L 455.20 34.80 L 455.40 34.90 L 455.80 35.10 L 456.00 35.20 L 456.20 35.30 L 456.40 35.50 L 456.60 35.60 L 456.80 35.70 L 457.60 36.30 L 457.80 36.40 L 457.90 36.60 L 458.10 36.70 L 458.80 37.40 L 459.00 37.50 L 459.10 37.70 L 459.60 38.20 L 459.70 38.40 L 460.10 39.00 L 460.30 39.20 L 460.40 39.40 L 460.50 39.60 L 460.80 40.00 L 460.90 40.20 L 461.00 40.40 L 461.10 40.60 L 461.20 40.80 L 461.30 41.00 L 461.40 41.20 L 461.50 41.40 L 461.60 41.60 L 461.70 41.90 L 461.80 42.10 L 461.90 42.50 L 462.00 42.70 L 462.10 43.00 L 462.20 43.40 L 462.20 43.70 L 462.30 43.90 L 462.30 44.10 L 462.40 44.60 L 462.50 44.80 L 462.60 45.70 L 462.60 46.00 L 462.30 59.90 L 427.00 59.80 L 427.00 59.60 L 427.60 34.60 L 427.70 34.40 L 427.90 34.20 L 428.30 34.00 L 428.50 33.90 L 428.90 33.70 L 429.40 33.60 L 430.60 33.50 Z"; }
+        Text { x: 422px; y: 34px; width: 44px; height: 24px; text: "ZR"; color: #ffffff; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        TouchArea { x: 422px; y: 30px; width: 44px; height: 32px; clicked => { root.pick(9); } }
+
+        // 3D Gyroscope Cube above the Switch screen when available
+        if motion-available && cube-path != "": Path {
+            x: 224px; y: 20px; width: 48px; height: 48px; viewbox-width: 48; viewbox-height: 48;
+            fill: transparent; stroke: #c5d0de; stroke-width: 1.5px;
+            commands: cube-path;
+        }
+
+        // Left Stick at (-171, -41) -> (77, 123)
+        Rectangle {
+            property <bool> stick-sel: selected-index == 4 || (selected-index >= 18 && selected-index <= 21);
+            property <bool> stick-lit: lit[4] || lit[18] || lit[19] || lit[20] || lit[21];
+            x: 62px; y: 108px; width: 30px; height: 30px; border-radius: 15px;
+            background: transparent; border-width: stick-sel || stick-lit ? 1.8px : 1px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[0]));
+                property <float> dy: max(-1.0, min(1.0, axes[1]));
+                x: 3px + dx * 4px; y: 3px - dy * 4px; width: 24px; height: 24px; border-radius: 12px;
+                background: lit[4] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1px; border-color: col-outline;
+                Rectangle { x: 4px; y: 4px; width: 16px; height: 16px; border-radius: 8px; background: lit[4] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); }
+            }
+            TouchArea { clicked => { root.pick(4); } }
+        }
+
+        // Left D-Pad at (-171, +8) -> (77, 172), dist=13, r=6.5
+        Rectangle { x: 70.5px; y: 152.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[13] ? col-lit : (selected-index == 13 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 13 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(13); } } }
+        Rectangle { x: 83.5px; y: 165.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[14] ? col-lit : (selected-index == 14 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 14 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(14); } } }
+        Rectangle { x: 70.5px; y: 178.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[15] ? col-lit : (selected-index == 15 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 15 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(15); } } }
+        Rectangle { x: 57.5px; y: 165.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[12] ? col-lit : (selected-index == 12 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 12 ? #ffffff : col-outline; TouchArea { clicked => { root.pick(12); } } }
+
+        // Right Face Buttons at (+171, -41) -> (419, 123), dist=13, r=6.5
+        Rectangle { x: 412.5px; y: 103.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[2] ? col-lit : (selected-index == 2 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 2 ? #ffffff : col-outline; Text { text: "X"; color: #ffffff; font-size: 8px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(2); } } }
+        Rectangle { x: 399.5px; y: 116.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[3] ? col-lit : (selected-index == 3 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 3 ? #ffffff : col-outline; Text { text: "Y"; color: #ffffff; font-size: 8px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(3); } } }
+        Rectangle { x: 425.5px; y: 116.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[0] ? col-lit : (selected-index == 0 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 0 ? #ffffff : col-outline; Text { text: "A"; color: #ffffff; font-size: 8px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(0); } } }
+        Rectangle { x: 412.5px; y: 129.5px; width: 13px; height: 13px; border-radius: 6.5px; background: lit[1] ? col-lit : (selected-index == 1 ? col-sel : col-btn); border-width: 1px; border-color: selected-index == 1 ? #ffffff : col-outline; Text { text: "B"; color: #ffffff; font-size: 8px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; } TouchArea { clicked => { root.pick(1); } } }
+
+        // Right Stick at (+171, +8) -> (419, 172)
+        Rectangle {
+            property <bool> stick-sel: selected-index == 5 || (selected-index >= 22 && selected-index <= 25);
+            property <bool> stick-lit: lit[5] || lit[22] || lit[23] || lit[24] || lit[25];
+            x: 404px; y: 157px; width: 30px; height: 30px; border-radius: 15px;
+            background: transparent; border-width: stick-sel || stick-lit ? 1.8px : 1px;
+            border-color: stick-lit ? col-lit : (stick-sel ? col-sel : col-outline);
+            Rectangle {
+                property <float> dx: max(-1.0, min(1.0, axes[2]));
+                property <float> dy: max(-1.0, min(1.0, axes[3]));
+                x: 3px + dx * 4px; y: 3px - dy * 4px; width: 24px; height: 24px; border-radius: 12px;
+                background: lit[5] ? col-lit : (stick-sel ? col-sel : col-btn); border-width: 1px; border-color: col-outline;
+                Rectangle { x: 4px; y: 4px; width: 16px; height: 16px; border-radius: 8px; background: lit[5] ? col-lit-inner : (stick-sel ? col-sel-inner : col-btn-inner); }
+            }
+            TouchArea { clicked => { root.pick(5); } }
+        }
+
+        // Minus, Plus, Screenshot, Home
+        Rectangle { x: 89px; y: 95px; width: 10px; height: 3px; background: lit[11] ? col-lit : (selected-index == 11 ? col-sel : col-btn); TouchArea { x: -4px; y: -5px; width: 18px; height: 13px; clicked => { root.pick(11); } } }
+        Rectangle { x: 397px; y: 95px; width: 10px; height: 3px; background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); }
+        Rectangle { x: 400.5px; y: 91.5px; width: 3px; height: 10px; background: lit[10] ? col-lit : (selected-index == 10 ? col-sel : col-btn); TouchArea { x: -6px; y: -3px; width: 15px; height: 16px; clicked => { root.pick(10); } } }
+        Rectangle { x: 81px; y: 199px; width: 10px; height: 10px; border-radius: 2px; background: col-btn; }
+        Rectangle { x: 404px; y: 197px; width: 12px; height: 12px; border-radius: 6px; background: col-btn; border-width: 1px; border-color: #8e949f; }
+        Path { x: 0px; y: 0px; width: 496px; height: 312px; viewbox-width: 496; viewbox-height: 312; fill: #e8ecf2; commands: "M 406.88 203.00 L 407.77 203.00 L 407.77 205.76 L 412.23 205.76 L 412.23 203.00 L 413.12 203.00 L 410.00 200.12 Z"; }
+
+        // Twin Raw Stick Discs right inside the Switch screen (exact Eden position (-50, 0) & (+50, 0))
+        RawStickDisc { x: 156px; y: 122px; disc-size: 84px; axis-x: axes[0]; axis-y: axes[1]; pressed: lit[4]; }
+        RawStickDisc { x: 256px; y: 122px; disc-size: 84px; axis-x: axes[2]; axis-y: axes[3]; pressed: lit[5]; }
+    }
+}

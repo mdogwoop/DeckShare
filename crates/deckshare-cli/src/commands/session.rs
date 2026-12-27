@@ -347,6 +347,7 @@ pub fn run_play(paths: &AppPaths, args: &PlayArgs) -> Result<()> {
 
     let mut initial_ipc = SessionState::default();
     initial_ipc.active = true;
+    initial_ipc.owner_pid = std::process::id();
     initial_ipc.phase = SessionPhase::Scanning;
     initial_ipc.audio_muted = mute;
     initial_ipc.video_width = width;
@@ -362,17 +363,9 @@ pub fn run_play(paths: &AppPaths, args: &PlayArgs) -> Result<()> {
         avatar_path: self_avatar_path.clone(),
     }];
 
-    let ipc_bundle = match ControlServer::bind(default_socket_path(paths), initial_ipc) {
-        Ok(pair) => Some(pair),
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to start local IPC control server; continuing without QAM IPC");
-            None
-        }
-    };
-    let (ipc_server, ipc_rx) = match ipc_bundle {
-        Some((s, r)) => (Some(s), Some(r)),
-        None => (None, None),
-    };
+    let (server, receiver) = ControlServer::bind(default_socket_path(paths), initial_ipc)
+        .context("cannot start session control; close the existing session first")?;
+    let (ipc_server, ipc_rx) = (Some(server), Some(receiver));
 
     tracing::warn!(
         "Host LRP signature verification is not implemented. Connect only to a Switch 2 you trust."
@@ -593,6 +586,11 @@ fn run_live_player(
     };
 
     let mut input_runtime = MultiControllerRuntime::from_profile(&ctrl_profile);
+    let desktop = video_socket.and_then(|path| {
+        deckshare_input::desktop::Receiver::bind(path).map_err(|e| {
+            tracing::warn!(error = %e, "desktop input unavailable");
+        }).ok()
+    });
     let shared_controls = Arc::new(Mutex::new(
         input_runtime
             .poll_all()
@@ -858,6 +856,7 @@ fn run_live_player(
             if let Some(player) = player_opt.as_mut() {
                 ensure!(player.is_running()?, "video player window closed");
             }
+            if let Some(desktop) = &desktop { desktop.poll(&mut input_runtime); }
             let polled: Vec<_> = input_runtime
                 .poll_all()
                 .into_iter()

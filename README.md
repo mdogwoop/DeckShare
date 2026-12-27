@@ -151,3 +151,9 @@ deckshare play                      # uses saved default adapter or auto-recomme
 - `decky-plugin/` — optional Decky Loader Steam Quick Access Menu (`•••`) plugin (`@decky/ui` frontend + pure-stdlib Python Unix socket bridge, zero root flags).
 - `python/ldn_backend.py` — controlled thin Python LDN backend emitting unified JSON logs and handing off bound sockets via `SCM_RIGHTS`.
 - `firmware/` — preserved ESP32-C5, ESP32-Basic, and FX2LP firmware source trees.
+
+### Steam Deck settings
+
+- **设置 → 外观与诊断 → 视频解码** selects automatic VA-API, a specific DRM render device, or CPU decoding. The setting applies to the next embedded stream. A missing selected GPU uses software without changing the saved choice. If VA-API exits or cannot produce a first frame within three seconds of receiving data, the receiver retries in software on the same connection. The startup replay buffer is capped at 4 MiB. This setting does not change the Slint renderer or external ffplay.
+- **设置 → 手柄 → 输入设备** assigns a physical controller to the selected player, enables automatic assignment, or disables the slot. Explicit choices take priority. Reopen the picker to refresh available devices. The next session uses the saved profile. Linux device identifiers are preferred, then port identifiers, then legacy indices. Identical pads without unique IDs may need reassignment after changing USB ports.
+- The CLI play session owns the public control socket. Launch only one active Wi-Fi play session per runtime directory. Use matching GUI and CLI builds.

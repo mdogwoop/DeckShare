@@ -343,6 +343,7 @@ pub fn run(paths: &AppPaths, cmd: ControllerCmd) -> Result<()> {
             let mut prof = load_profile(paths, &name)?;
             if reset {
                 prof.slot_mut(slot).button_overrides.clear();
+                prof.slot_mut(slot).pad_bindings.clear();
                 save_profile(paths, &prof)?;
                 println!("Cleared custom button overrides for slot `{slot}`.");
                 return Ok(());
@@ -381,6 +382,7 @@ pub fn run(paths: &AppPaths, cmd: ControllerCmd) -> Result<()> {
                 match capture_single_button(&evdev_dev.path, Duration::from_secs(timeout))? {
                     Some(code) => {
                         println!("bound to {} ({code})", evdev_code_name(code));
+                        prof.slot_mut(slot).pad_bindings.remove(btn.as_str());
                         prof.slot_mut(slot).button_overrides.insert(btn, code);
                     }
                     None => {

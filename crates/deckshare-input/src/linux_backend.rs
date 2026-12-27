@@ -2,7 +2,7 @@
 //! Supports up to 8 simultaneously connected physical controllers with stable VID:PID#index binding.
 use crate::{
     model::{
-        ControllerProfile, MultiControllerMode, PhysicalPreset, SlotConfig, SlotId, SwitchButton,
+        ControllerProfile, MultiControllerMode, PhysicalPreset, SlotConfig, SlotId,
     },
     presets::{self, ABS_HAT0X, ABS_HAT0Y, ABS_RX, ABS_RY, ABS_RZ, ABS_X, ABS_Y, ABS_Z},
 };
@@ -248,10 +248,16 @@ enum OpenDevice {
     },
 }
 
+#[path = "haptics.rs"]
+mod haptics;
+pub use haptics::{test_rumble,selected_evdev};
+
 struct ActiveSlot {
+    extra: haptics::Extras,
     slot_id: SlotId,
     config: SlotConfig,
-    button_map: BTreeMap<SwitchButton, u16>,
+    preset: PhysicalPreset,
+    bindings: [crate::mapping::Source;26],
     bound_path: Option<PathBuf>,
     device: Option<OpenDevice>,
     state: Controls,
@@ -265,9 +271,11 @@ impl ActiveSlot {
             ..Default::default()
         };
         let mut slot = Self {
+            extra: Default::default(),
             slot_id,
             config,
-            button_map: BTreeMap::new(),
+            preset: PhysicalPreset::Generic,
+            bindings: std::array::from_fn(|_|crate::mapping::Source::Off),
             bound_path: None,
             device: None,
             state,
@@ -282,12 +290,9 @@ impl ActiveSlot {
             (PhysicalPreset::Auto, None) => PhysicalPreset::Generic,
             (explicit, _) => explicit,
         };
-        let mut button_map =
-            presets::default_evdev_buttons(effective_preset, self.config.abxy_layout);
-        for (&btn, &code) in &self.config.button_overrides {
-            button_map.insert(btn, code);
-        }
-        self.button_map = button_map;
+        self.preset = effective_preset;
+        self.bindings = crate::mapping::resolve(&self.config, effective_preset);
+        self.extra = haptics::Extras::new(dev, &self.config);
         self.bound_path = None;
         self.device = dev.and_then(|d| {
             let file = OpenOptions::new()
@@ -394,43 +399,10 @@ impl ActiveSlot {
                 }
 
                 if !disconnected {
-                    let mut mask = 0u64;
-                    for (&btn, &code) in &self.button_map {
-                        if held_keys.contains(&code)
-                            && let Some(bit) = btn.npad_bit()
-                        {
-                            mask |= 1u64 << bit;
-                        }
-                    }
-                    if *hat_x < 0 {
-                        mask |= 1u64 << 12;
-                    } else if *hat_x > 0 {
-                        mask |= 1u64 << 14;
-                    }
-                    if *hat_y < 0 {
-                        mask |= 1u64 << 13;
-                    } else if *hat_y > 0 {
-                        mask |= 1u64 << 15;
-                    }
-                    if raw_axes.get(&ABS_Z).copied().unwrap_or(0.0) >= self.config.triggers.threshold
-                    {
-                        mask |= 1u64 << 8;
-                    }
-                    if raw_axes.get(&ABS_RZ).copied().unwrap_or(0.0) >= self.config.triggers.threshold
-                    {
-                        mask |= 1u64 << 9;
-                    }
-
-                    let (lx, ly) = self.config.left_stick.transform(
-                        raw_axes.get(&ABS_X).copied().unwrap_or(0.0),
-                        raw_axes.get(&ABS_Y).copied().unwrap_or(0.0),
-                    );
-                    let (rx, ry) = self.config.right_stick.transform(
-                        raw_axes.get(&ABS_RX).copied().unwrap_or(0.0),
-                        raw_axes.get(&ABS_RY).copied().unwrap_or(0.0),
-                    );
-                    self.state.buttons = mask;
-                    self.state.axes = [lx, ly, rx, ry];
+                    raw_axes.insert(ABS_HAT0X, *hat_x as f32);
+                    raw_axes.insert(ABS_HAT0Y, *hat_y as f32);
+                    let input = crate::mapping::Raw { keys: held_keys, axes: raw_axes };
+                    (self.state.buttons, self.state.axes) = input.output(&self.config, &self.bindings, self.state.buttons);
                 }
             }
             OpenDevice::Joydev { file, state } => {
@@ -448,11 +420,14 @@ impl ActiveSlot {
                 path = ?self.bound_path,
                 "physical controller disconnected; will auto-rebind when Steam Input or device returns"
             );
+            self.extra = Default::default();
+            self.state.motion = None;
             self.device = None;
             self.bound_path = None;
             self.state.buttons = 0;
             self.state.axes = [0; 4];
         }
+        self.extra.update(&mut self.state, &self.config);
         self.state
     }
 }
@@ -502,24 +477,53 @@ pub fn read_joydev_events(js: &mut impl Read, state: &mut Controls) -> Result<()
     Ok(())
 }
 
+impl PhysicalController {
+    /// Prefer a persistent device identifier, then a physical port, then the legacy index.
+    pub fn binding_key(&self) -> String {
+        if self.backend == "evdev" && let Some(event) = self.path.file_name() {
+            let sys = Path::new("/sys/class/input").join(event).join("device");
+            for attr in ["uniq", "phys"] {
+                if let Ok(value) = fs::read_to_string(sys.join(attr))
+                    && !value.trim().is_empty() && value.trim() != "00:00:00:00:00:00"
+                {
+                    return format!("{}:{:04x}:{:04x}:{}", attr, self.vendor, self.product, value.trim());
+                }
+            }
+        }
+        self.stable_id.clone()
+    }
+}
+
 fn match_slot_device<'a>(
     spec: &str,
     physical: &'a [PhysicalController],
     used_paths: &HashSet<PathBuf>,
 ) -> Option<&'a PhysicalController> {
-    match spec {
-        "none" | "keyboard" => None,
-        "auto" => physical.iter().find(|d| !used_paths.contains(&d.path)),
-        s if s.starts_with("evdev:") => {
-            let target = Path::new(s.trim_start_matches("evdev:"));
-            physical.iter().find(|d| d.path == target)
+    physical.iter().find(|d| !used_paths.contains(&d.path) && match spec {
+        "none" | "keyboard" => false,
+        "auto" => true,
+        s if s.starts_with("evdev:") => d.path == Path::new(&s[6..]),
+        s if s.starts_with("js:") => d.path == PathBuf::from(format!("/dev/input/js{}", &s[3..])),
+        s => d.stable_id == s || d.binding_key() == s,
+    })
+}
+
+fn assign_devices<'a>(
+    specs: &[&str], physical: &'a [PhysicalController], mut used: HashSet<PathBuf>,
+) -> Vec<Option<&'a PhysicalController>> {
+    let mut result = vec![None; specs.len()];
+    // Explicit assignments take precedence over automatic slots, even after hotplug.
+    for auto in [false, true] {
+        for (i, &spec) in specs.iter().enumerate() {
+            if (spec == "auto") == auto
+                && let Some(dev) = match_slot_device(spec, physical, &used)
+            {
+                used.insert(dev.path.clone());
+                result[i] = Some(dev);
+            }
         }
-        s if s.starts_with("js:") => {
-            let target = PathBuf::from(format!("/dev/input/js{}", s.trim_start_matches("js:")));
-            physical.iter().find(|d| d.path == target)
-        }
-        s => physical.iter().find(|d| d.stable_id == s),
     }
+    result
 }
 
 /// Multi-slot input runtime managing up to 8 concurrent physical controllers with hot-plug recovery.
@@ -527,18 +531,18 @@ pub struct MultiControllerRuntime {
     mode: MultiControllerMode,
     slots: Vec<ActiveSlot>,
     last_scan: Instant,
+    desktop: crate::desktop::Input,
 }
 
 impl MultiControllerRuntime {
     pub fn from_profile(profile: &ControllerProfile) -> Self {
         let physical = enumerate_controllers();
-        let mut used_paths = HashSet::new();
+        let enabled = profile.enabled_slots();
+        let specs: Vec<_> = enabled.iter().map(|(_, c)| c.device.as_str()).collect();
+        let assignments = assign_devices(&specs, &physical, HashSet::new());
         let mut slots = Vec::new();
-
-        for (slot_id, cfg) in profile.enabled_slots() {
-            let matched = match_slot_device(cfg.device.as_str(), &physical, &used_paths);
+        for ((slot_id, cfg), matched) in enabled.into_iter().zip(assignments) {
             if let Some(dev) = matched {
-                used_paths.insert(dev.path.clone());
                 tracing::info!(
                     slot = %slot_id,
                     device = %dev.name,
@@ -560,13 +564,15 @@ impl MultiControllerRuntime {
         }
 
         if slots.is_empty() {
-            slots.push(ActiveSlot::open(SlotId::P1, SlotConfig::default(), None));
+            let neutral = SlotConfig { device: "none".into(), ..SlotConfig::default() };
+            slots.push(ActiveSlot::open(SlotId::P1, neutral, None));
         }
 
         Self {
             mode: profile.multi_controller_mode,
             slots,
             last_scan: Instant::now(),
+            desktop: Default::default(),
         }
     }
 
@@ -586,20 +592,15 @@ impl MultiControllerRuntime {
         if physical.is_empty() {
             return;
         }
-        let mut used_paths: HashSet<PathBuf> = self
-            .slots
-            .iter()
-            .filter_map(|s| s.bound_path.clone())
-            .collect();
-        for slot in &mut self.slots {
-            if slot.device.is_some() || !slot.wants_device() {
-                continue;
-            }
-            if let Some(dev) = match_slot_device(slot.config.device.as_str(), &physical, &used_paths)
-            {
+        let used = self.slots.iter().filter_map(|s| s.bound_path.clone()).collect();
+        let specs: Vec<_> = self.slots.iter().map(|s| {
+            if s.device.is_some() { "none" } else { s.config.device.as_str() }
+        }).collect();
+        let assignments = assign_devices(&specs, &physical, used);
+        for (slot, matched) in self.slots.iter_mut().zip(assignments) {
+            if let Some(dev) = matched {
                 slot.bind_device(Some(dev));
                 if slot.device.is_some() {
-                    used_paths.insert(dev.path.clone());
                     tracing::info!(
                         slot = %slot.slot_id,
                         device = %dev.name,
@@ -617,12 +618,31 @@ impl MultiControllerRuntime {
         self.slots.len()
     }
 
+    pub fn preview_input(&self,id:SlotId)->(PhysicalPreset,Option<Vec<crate::mapping::Source>>){
+        let Some(slot)=self.slots.iter().find(|s|s.slot_id==id) else{return (PhysicalPreset::Generic,None)};
+        let pressed=match &slot.device {
+            Some(OpenDevice::Evdev{raw_axes,held_keys,..})=>Some(crate::mapping::Raw{keys:held_keys,axes:raw_axes}.pressed()),
+            _=>None
+        };
+        (slot.preset,pressed)
+    }
+
+    pub fn desktop_event(&mut self, data: &[u8]) {
+        self.desktop.receive(data);
+    }
+
     pub fn poll_all(&mut self) -> Vec<(SlotId, Controls)> {
         self.try_rebind_disconnected();
         let raw: Vec<(SlotId, Controls)> = self
             .slots
             .iter_mut()
-            .map(|s| (s.slot_id, s.poll()))
+            .map(|s| {
+                let mut state = s.poll();
+                if s.slot_id == SlotId::P1 {
+                    self.desktop.apply(&s.config, &mut state);
+                }
+                (s.slot_id, state)
+            })
             .collect();
 
         match self.mode {
@@ -692,6 +712,24 @@ pub fn capture_single_button(path: &Path, timeout: Duration) -> Result<Option<u1
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_slots_win_and_devices_are_exclusive() {
+        let pads = [0, 1].map(|n| PhysicalController {
+            stable_id: format!("id:0001:0002#{n}"),
+            path: PathBuf::from(format!("/mock/event{n}")),
+            backend: "mock".into(), name: "Pad".into(), vendor: 1, product: 2,
+            detected_preset: PhysicalPreset::Generic, has_accelerometer: false,
+        });
+        let key = &pads[0].stable_id;
+        let result = assign_devices(&["auto", key, "evdev:/mock/event0"], &pads, HashSet::new());
+        assert_eq!(result[0].unwrap().path, pads[1].path);
+        assert_eq!(result[1].unwrap().path, pads[0].path);
+        assert!(result[2].is_none());
+        let hot = assign_devices(&["auto", key], &pads, HashSet::from([pads[1].path.clone()]));
+        assert!(hot[0].is_none());
+        assert_eq!(hot[1].unwrap().path, pads[0].path);
+    }
 
     #[test]
     fn maps_joydev_buttons_and_axes() {

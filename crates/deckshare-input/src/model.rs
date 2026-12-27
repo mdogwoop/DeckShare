@@ -596,6 +596,10 @@ pub struct SlotConfig {
     pub triggers: TriggerConfig,
     pub motion: MotionSlotConfig,
     pub rumble: RumbleSlotConfig,
+    pub pad_bindings: BTreeMap<String, crate::mapping::Source>,
+    pub key_directions: BTreeMap<String, String>,
+    pub keyboard_action: bool,
+    pub keyboard_overrides: BTreeMap<SwitchButton, String>,
     /// Optional per-button Linux evdev keycode overrides (e.g. `a = 305` for BTN_EAST).
     pub button_overrides: BTreeMap<SwitchButton, u16>,
 }
@@ -614,6 +618,10 @@ impl Default for SlotConfig {
             triggers: TriggerConfig::default(),
             motion: MotionSlotConfig::default(),
             rumble: RumbleSlotConfig::default(),
+            pad_bindings: Default::default(),
+            key_directions: Default::default(),
+            keyboard_action: false,
+            keyboard_overrides: BTreeMap::new(),
             button_overrides: BTreeMap::new(),
         }
     }
@@ -636,6 +644,7 @@ impl SlotConfig {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ControllerProfile {
+    pub mapping_version: u16,
     pub name: String,
     pub multi_controller_mode: MultiControllerMode,
     pub slots: BTreeMap<SlotId, SlotConfig>,
@@ -654,6 +663,7 @@ impl Default for ControllerProfile {
             slots.insert(slot, cfg);
         }
         Self {
+            mapping_version: 1,
             name: "default".to_owned(),
             multi_controller_mode: MultiControllerMode::PerSlot,
             slots,
@@ -663,6 +673,7 @@ impl Default for ControllerProfile {
 
 impl ControllerProfile {
     pub fn validate(&self) -> Result<()> {
+        ensure!(self.mapping_version == 1, "unsupported input mapping version");
         for (slot, cfg) in &self.slots {
             cfg.validate()
                 .map_err(|e| anyhow::anyhow!("invalid configuration for slot {slot}: {e}"))?;

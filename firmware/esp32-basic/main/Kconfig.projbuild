@@ -1,4 +1,4 @@
-rsource "../../firmware/main/Kconfig.projbuild"
+rsource "../../esp32-c5/main/Kconfig.projbuild"
 menu "Basic FX2LP link"
 config BASIC_FX2
     bool "Enable parallel IN and FX2 software-UART return link"

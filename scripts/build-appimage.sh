@@ -86,6 +86,11 @@ install -m 0644 "$ROOT/assets/deckshare-icon.svg" "$APPDIR/deckshare.svg"
 ln -sf deckshare.svg "$APPDIR/.DirIcon"
 install -m 0755 "$ROOT/scripts/add-to-steam.py" "$APPDIR/usr/share/deckshare/scripts/add-to-steam.py"
 
+mkdir -p "$APPDIR/usr/libexec/media"
+for tool in ffmpeg ffplay ffprobe; do
+  install -m 0755 "$ROOT/scripts/media-fallback.sh" "$APPDIR/usr/libexec/media/$tool"
+done
+
 # Bundle pure open-source Python LDN runtime (ldn + trio/pycryptodome/netlink) so SteamOS works out of the box.
 copy_py_tree() {
   local src="$1"
@@ -123,7 +128,7 @@ cat > "$APPDIR/AppRun" <<'EOF'
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export APPDIR="${APPDIR:-$HERE}"
-export PATH="$HERE/usr/bin:$PATH"
+export PATH="$HERE/usr/bin:$PATH:$HERE/usr/libexec/media"
 if [[ "${1:-}" == "--cli" ]]; then
   shift
   exec "$HERE/usr/bin/deckshare" "$@"

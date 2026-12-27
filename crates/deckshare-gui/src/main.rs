@@ -4,6 +4,8 @@ mod avatar;
 mod env_detect;
 mod gamepad;
 mod keys_ui;
+mod input_settings;
+mod mapper;
 mod video_stream;
 
 use anyhow::Result;
@@ -32,8 +34,8 @@ use deckshare_input::{
     profile_store::{load_profile, save_profile},
 };
 use deckshare_ipc::{
-    ControlAction, ControlClient, ControlRequest, ControlResponse, ControlServer, SessionPhase,
-    SessionState, default_socket_path, detect_decky_environment,
+    ControlClient, ControlRequest, ControlResponse, SessionPhase,
+    default_socket_path, detect_decky_environment,
 };
 use deckshare_wifi::{
     compat::{CompatGrade, assess_all, recommend_adapter},
@@ -68,6 +70,9 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(38);
 fn diagnose_session_log(log_path: &Path, allow_no_ethernet: bool) -> (&'static str, String) {
     let raw = fs::read_to_string(log_path).unwrap_or_default();
     let lower = raw.to_ascii_lowercase();
+    if lower.contains("cannot start session control") {
+        return ("无法启动会话控制", "请先关闭已运行的 DeckShare 会话，再重试。若问题持续，请检查运行目录。".into());
+    }
     if lower.contains("modulenotfounderror") || lower.contains("no module named") {
         return (
             "缺少无线协议依赖",
@@ -135,6 +140,9 @@ enum ActiveDropdown {
     SlotModel,
     SlotColor,
     Deadzone,
+    Decoder,
+    InputDevice,
+    InputEditor,
 }
 
 const COLOR_PRESETS: [(&str, &str, Color, Color); 5] = [
@@ -205,6 +213,7 @@ struct AppState {
     adapter_idx: usize,
     active_slot: SlotId,
     active_dropdown: ActiveDropdown,
+    device_choices: Vec<String>,
     extract_cancel: Option<Arc<AtomicBool>>,
     active_child: Option<Child>,
     scan_started_at: Option<Instant>,
@@ -231,6 +240,7 @@ impl AppState {
             adapter_idx: 0,
             active_slot: SlotId::P1,
             active_dropdown: ActiveDropdown::None,
+            device_choices: Vec::new(),
             extract_cancel: None,
             active_child: None,
             scan_started_at: None,
@@ -444,11 +454,26 @@ impl AppState {
             .unwrap_or(0) as i32;
         win.set_active_slot_idx(slot_idx);
         win.set_slot_model_label(SharedString::from(model_cn(slot.virtual_model)));
-        win.set_slot_device_label(SharedString::from(if slot.device == "auto" {
-            "Steam Deck 内置手柄"
+        input_settings::sync(win, &self.ctrl_profile, self.active_slot);
+        let label = if slot.device == "keyboard" && slot.enabled {
+            if slot.keyboard_action { "键鼠 · 动作".into() } else { "键鼠 · 射击".into() }
+        } else if !slot.enabled || slot.device == "none" {
+            "停用".to_owned()
+        } else if slot.device == "auto" {
+            "自动分配".to_owned()
         } else {
-            slot.device.as_str()
-        }));
+            deckshare_input::linux_backend::enumerate_controllers().into_iter()
+                .find(|pad| pad.binding_key() == slot.device || pad.stable_id == slot.device)
+                .map(|pad| pad.name).unwrap_or_else(|| "指定手柄未连接".into())
+        };
+        win.set_slot_device_label(label.into());
+        let label = match decoder_choice(&self.cfg) {
+            None => "软件解码".to_owned(),
+            Some(key) if key.is_empty() => "自动选择".to_owned(),
+            Some(key) => video_stream::devices().into_iter().find(|gpu| gpu.key == key)
+                .map(|gpu| gpu.label).unwrap_or_else(|| "显卡离线 · 软件解码".into()),
+        };
+        win.set_decoder_label(label.into());
         win.set_nintendo_abxy(slot.abxy_layout == AbxyLayout::Nintendo);
         let (c_lbl, cl, cr) = color_meta(&slot.colors.preset);
         win.set_slot_color_label(SharedString::from(c_lbl));
@@ -461,9 +486,13 @@ impl AppState {
     }
 }
 
+fn decoder_choice(cfg: &AppConfig) -> Option<String> {
+    cfg.video.hw_decode.then(|| cfg.video.decode_device.clone().unwrap_or_default())
+}
+
 fn settings_row_count(tab: i32) -> i32 {
     match tab {
-        0 => 5,
+        0 | 4 => 5,
         1 => 6,
         2 => 4,
         3 => 4,
@@ -678,6 +707,12 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     win.set_settings_tab(1);
     win.set_settings_row(0);
     capture("05_settings_controller.png")?;
+    mapper::demo(&win);
+    capture("05c_mapping.png")?;
+    win.set_map_open(false);
+    win.set_settings_tab(4);
+    win.set_settings_row(4);
+    capture("05b_settings_decoder.png")?;
 
     win.set_settings_pane(1);
     win.set_settings_tab(2);
@@ -767,7 +802,66 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     win.set_wizard_step(3);
     capture("18_wizard_step3_steam.png")?;
 
-    println!("rendered 19 Slint screenshots to {}", out_dir.display());
+    // Capture redesigned Eden-style Controller Mapping screens (all controller shapes + 3D gyro cube + switcher menu)
+    win.set_slot_model_label(SharedString::from("Pro 控制器"));
+    win.set_map_title(SharedString::from("P1 / Steam Deck · 选择目标键，按 A 录入"));
+    win.set_map_info(SharedString::from("修改后按菜单键应用，下次串流生效。"));
+    win.set_map_index(0);
+    win.set_map_mode(0);
+    win.set_map_motion_available(true);
+    win.set_map_cube_path(SharedString::from(mapper::project_gyro_cube_svg(0.45, -0.55, 0.2, 13.5)));
+    let demo_vals: Vec<SharedString> = [
+        "按键 1", "按键 0", "按键 3", "按键 2", "按键 7", "按键 8", "按键 9", "按键 10", "轴 4", "轴 5",
+        "按键 6", "按键 4", "按键 13", "按键 11", "按键 14", "按键 12",
+        "按键 17", "按键 18", "轴 0-", "轴 0+", "轴 1+", "轴 1-",
+        "轴 2-", "轴 2+", "轴 3+", "轴 3-",
+    ]
+    .iter()
+    .map(|s| SharedString::from(*s))
+    .collect();
+    win.set_map_values(ModelRc::from(Rc::new(VecModel::from(demo_vals))));
+    let mut demo_lit = vec![false; 26];
+    demo_lit[0] = true;
+    demo_lit[19] = true;
+    demo_lit[20] = true;
+    win.set_map_lit(ModelRc::from(Rc::new(VecModel::from(demo_lit))));
+    win.set_map_axes(ModelRc::from(Rc::new(VecModel::from(vec![0.45f32, 0.35, 0.0, 0.0]))));
+    win.set_map_open(true);
+    capture("19_controller_mapper.png")?;
+
+    win.set_slot_model_label(SharedString::from("双 Joy-Con"));
+    capture("20_mapper_dual_joycon.png")?;
+
+    win.set_slot_model_label(SharedString::from("单左 Joy-Con"));
+    capture("21_mapper_left_joycon.png")?;
+
+    win.set_slot_model_label(SharedString::from("掌机模式"));
+    capture("22_mapper_handheld.png")?;
+
+    // Capture controller-style switcher dropdown menu opened on top of mapper
+    win.set_slot_model_label(SharedString::from("Pro 控制器"));
+    win.set_dropdown_title(SharedString::from("选择虚拟手柄类型"));
+    let transparent = Color::from_argb_u8(0, 0, 0, 0);
+    let model_dd: Vec<DropdownOptionItem> = MODELS
+        .iter()
+        .enumerate()
+        .map(|(i, (m, desc))| DropdownOptionItem {
+            label: SharedString::from(model_cn(*m)),
+            sublabel: SharedString::from(*desc),
+            selected: i == 1,
+            has_swatch: false,
+            swatch_left: transparent,
+            swatch_right: transparent,
+        })
+        .collect();
+    win.set_dropdown_options(ModelRc::from(Rc::new(VecModel::from(model_dd))));
+    win.set_dropdown_focus(1);
+    win.set_show_dropdown_modal(true);
+    capture("23_mapper_model_menu.png")?;
+    win.set_show_dropdown_modal(false);
+    win.set_map_open(false);
+
+    println!("rendered Slint screenshots to {}", out_dir.display());
     Ok(())
 }
 
@@ -811,21 +905,21 @@ fn main() -> Result<()> {
     win.set_battery_charging(bat_chg);
     win.set_battery_text(SharedString::from(bat_txt));
 
-    // Start local Unix socket IPC server so Decky QAM can inspect/control GUI state too.
+    // Only the play process owns control.sock. Media sockets belong to this GUI instance.
     let (ipc_socket_path, video_socket_path, audio_socket_path, initial_audio_muted) = {
         let st = app_state.lock().unwrap();
         let ctl = default_socket_path(&st.paths);
         let vid = ctl
             .parent()
-            .map(|p| p.join("video.sock"))
-            .unwrap_or_else(|| st.paths.cache_dir.join("video.sock"));
+            .map(|p| p.join(format!("video-{}.sock", std::process::id())))
+            .unwrap_or_else(|| st.paths.cache_dir.join(format!("video-{}.sock", std::process::id())));
         let aud = ctl
             .parent()
-            .map(|p| p.join("audio.sock"))
-            .unwrap_or_else(|| st.paths.cache_dir.join("audio.sock"));
+            .map(|p| p.join(format!("audio-{}.sock", std::process::id())))
+            .unwrap_or_else(|| st.paths.cache_dir.join(format!("audio-{}.sock", std::process::id())));
         (ctl, vid, aud, !st.cfg.audio.enabled)
     };
-    let ipc_bundle = ControlServer::bind(ipc_socket_path.clone(), SessionState::default()).ok();
+
 
     // Start embedded low-latency Opus + PulseAudio/PipeWire receiver when system libraries exist.
     let audio_rx = match EmbeddedAudioReceiver::start(audio_socket_path.clone(), initial_audio_muted)
@@ -841,7 +935,9 @@ fn main() -> Result<()> {
     let frame_pending = Arc::new(AtomicBool::new(false));
     let video_rx_holder: Arc<Mutex<Option<Arc<EmbeddedVideoReceiver>>>> =
         Arc::new(Mutex::new(None));
-    let initial_hw_decode = app_state.lock().unwrap().cfg.video.hw_decode;
+    let _mapper = mapper::install(&win, app_state.clone());
+    let _desktop_input = input_settings::install(&win, app_state.clone(), video_socket_path.with_extension("pad"))?;
+    let initial_decoder = decoder_choice(&app_state.lock().unwrap().cfg);
     let video_rx = {
         let weak_f = win.as_weak();
         let pending_f = frame_pending.clone();
@@ -849,7 +945,7 @@ fn main() -> Result<()> {
         let weak_e = win.as_weak();
         EmbeddedVideoReceiver::start(
             video_socket_path.clone(),
-            initial_hw_decode,
+            initial_decoder,
             move || {
                 if pending_f.swap(true, Ordering::AcqRel) {
                     return;
@@ -901,7 +997,7 @@ fn main() -> Result<()> {
     if let Some(rx) = &video_rx {
         *video_rx_holder.lock().unwrap() = Some(rx.clone());
     }
-    let _keep_video_rx_alive = video_rx;
+
 
     let stop_flag = Arc::new(AtomicBool::new(false));
 
@@ -920,60 +1016,6 @@ fn main() -> Result<()> {
         });
     }
 
-    // IPC receiver pump (every 100ms) so Decky QAM actions reflect in the GUI
-    let ipc_timer = slint::Timer::default();
-    if let Some((_ipc_server, ipc_rx)) = ipc_bundle {
-        let weak = win.as_weak();
-        let st_ref = app_state.clone();
-        // Keep server alive until process exit by moving into timer closure.
-        ipc_timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
-            let _keep_alive = &_ipc_server;
-            while let Ok(action) = ipc_rx.try_recv() {
-                if let Some(w) = weak.upgrade() {
-                    match action {
-                        ControlAction::SetAudioMuted(m) => w.set_audio_muted(m),
-                        ControlAction::SetFpsOverlay(e) => w.set_fps_overlay(e),
-                        ControlAction::SetNintendoAbxy(e) => {
-                            let mut st = st_ref.lock().unwrap();
-                            st.ctrl_profile.slot_mut(SlotId::P1).abxy_layout = if e {
-                                AbxyLayout::Nintendo
-                            } else {
-                                AbxyLayout::Literal
-                            };
-                            let _ = save_profile(&st.paths, &st.ctrl_profile);
-                            st.sync_to_window(&w);
-                        }
-                        ControlAction::SetQuickMenuOpen(open) => {
-                            if open {
-                                w.set_page(5);
-                                w.set_show_stream_qam(true);
-                                w.set_qam_focus(0);
-                            } else if w.get_page() == 5 {
-                                if w.get_has_live_video() {
-                                    w.set_show_stream_qam(false);
-                                } else {
-                                    w.set_page(0);
-                                }
-                            }
-                        }
-                        ControlAction::Disconnect => {
-                            let mut st = st_ref.lock().unwrap();
-                            st.scan_started_at = None;
-                            if let Some(mut child) = st.active_child.take() {
-                                unsafe {
-                                    libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-                                }
-                                let _ = child.wait();
-                            }
-                            w.set_page(0);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        });
-    }
-
     // Continuously sync live CLI room state (real host/member names + circular avatars + game cover)
     // across Scanning (1), Lobby Preview (2), Lobby Waiting (3), and Live Stream (5), plus 38s scan timeout.
     let session_timer = slint::Timer::default();
@@ -981,20 +1023,31 @@ fn main() -> Result<()> {
         let weak = win.as_weak();
         let st_ref = app_state.clone();
         let sock_path = ipc_socket_path.clone();
+        let output = audio_rx.clone();
+        let mut last_menu = false;
         session_timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
             let Some(w) = weak.upgrade() else { return };
             let cur_page = w.get_page();
             if cur_page != 1 && cur_page != 2 && cur_page != 3 && cur_page != 5 {
                 return;
             }
-            if cur_page == 5 && !w.get_has_live_video() && st_ref.lock().unwrap().active_child.is_none() {
+            if st_ref.lock().unwrap().active_child.is_none() {
                 return;
             }
 
             if let Ok(ControlResponse::Ok { state }) =
                 ControlClient::new(sock_path.clone()).send(&ControlRequest::GetState)
                 && state.active
+                && st_ref.lock().unwrap().active_child.as_ref().is_some_and(|c| c.id() == state.owner_pid)
             {
+                w.set_audio_muted(state.audio_muted);
+                if let Some(rx) = &output { rx.set_muted(state.audio_muted); }
+                w.set_fps_overlay(state.fps_overlay);
+                if state.quick_menu_open != last_menu {
+                    last_menu = state.quick_menu_open;
+                    w.set_show_stream_qam(last_menu);
+                    if last_menu { w.set_qam_focus(0); }
+                }
                 let mut st = st_ref.lock().unwrap();
                 if let Some(title) = &state.game_title {
                     w.set_room_title(SharedString::from(title.as_str()));
@@ -1105,6 +1158,7 @@ fn main() -> Result<()> {
                 exited_early = true;
             }
             if exited_early {
+                last_menu = false;
                 st.active_child = None;
                 st.scan_started_at = None;
                 if cur_page == 1 {
@@ -1244,10 +1298,9 @@ fn main() -> Result<()> {
     {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
-        let sock_path = ipc_socket_path.clone();
         win.on_leave_room(move || {
             let Some(w) = weak.upgrade() else { return };
-            let _ = ControlClient::new(sock_path.clone()).send(&ControlRequest::Disconnect);
+
             let mut st = st_ref.lock().unwrap();
             st.scan_started_at = None;
             if let Some(mut child) = st.active_child.take() {
@@ -1462,13 +1515,89 @@ fn main() -> Result<()> {
     }
 
     {
+        let weak = win.as_weak();
+        let st_ref = app_state.clone();
+        win.on_open_device_picker(move |video| {
+            let Some(w) = weak.upgrade() else { return };
+            let mut st = st_ref.lock().unwrap();
+            let mut options: Vec<(String, String, String)> = Vec::new();
+            let current = if video {
+                st.active_dropdown = ActiveDropdown::Decoder;
+                w.set_dropdown_title("选择视频解码设备".into());
+                options.push((String::new(), "自动选择".into(), "优先使用系统首张显卡，失败时使用 CPU".into()));
+                for gpu in video_stream::devices() {
+                    options.push((gpu.key.clone(), gpu.label, format!("VA-API · {} · {}", gpu.path.display(), gpu.key)));
+                }
+                options.push(("software".into(), "软件解码".into(), "始终使用 CPU".into()));
+                decoder_choice(&st.cfg).unwrap_or_else(|| "software".into())
+            } else {
+                st.active_dropdown = ActiveDropdown::InputDevice;
+                w.set_dropdown_title(format!("{} · 选择输入设备", st.active_slot).into());
+                options.push(("auto".into(), "自动分配".into(), "使用未分配给其他玩家的手柄".into()));
+                if st.active_slot == SlotId::P1 {
+                    options.push(("keyboard".into(), "键盘和鼠标".into(), "WASD 移动 · 可在配置输入中选择射击或动作预设".into()));
+                }
+                let slot = st.ctrl_profile.slot(st.active_slot);
+                let mut current = if slot.enabled { slot.device } else { "none".into() };
+                for pad in deckshare_input::linux_backend::enumerate_controllers() {
+                    let key = pad.binding_key();
+                    if current == pad.stable_id { current = key.clone(); }
+                    let occupied = st.ctrl_profile.enabled_slots().into_iter().any(|(id, cfg)|
+                        id != st.active_slot && (cfg.device == key || cfg.device == pad.stable_id));
+                    if !occupied {
+                        options.push((key, pad.name, format!("{} · {}", pad.stable_id, pad.path.display())));
+                    }
+                }
+                options.push(("none".into(), "停用".into(), "该玩家不接收手柄输入".into()));
+                current
+            };
+            let focus = options.iter().position(|o| o.0 == current).unwrap_or(0);
+            st.device_choices = options.iter().map(|o| o.0.clone()).collect();
+            let items: Vec<_> = options.into_iter().map(|(key, label, sub)| DropdownOptionItem {
+                label: label.into(), sublabel: sub.into(), selected: key == current,
+                ..Default::default()
+            }).collect();
+            w.set_dropdown_options(ModelRc::from(Rc::new(VecModel::from(items))));
+            w.set_dropdown_focus(focus as i32);
+            w.set_show_dropdown_modal(true);
+        });
+    }
+
+    {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
+        let receiver = video_rx.clone();
         win.on_select_dropdown_option(move |idx| {
             let Some(w) = weak.upgrade() else { return };
             let mut st = st_ref.lock().unwrap();
             let index = idx.max(0) as usize;
             match st.active_dropdown {
+                ActiveDropdown::InputEditor => {
+                    input_settings::select(&w, &mut st, index);
+                    return;
+                }
+                ActiveDropdown::Decoder | ActiveDropdown::InputDevice => {
+                    let Some(key) = st.device_choices.get(index).cloned() else { return };
+                    let saved = if st.active_dropdown == ActiveDropdown::Decoder {
+                        let mut next = st.cfg.clone();
+                        next.video.hw_decode = key != "software";
+                        next.video.decode_device = (next.video.hw_decode && !key.is_empty()).then_some(key);
+                        next.save(&st.paths).map(|_| {
+                            if let Some(rx) = &receiver { rx.set_decoder(decoder_choice(&next)); }
+                            st.cfg = next;
+                        })
+                    } else {
+                        let mut next = st.ctrl_profile.clone();
+                        let slot = next.slot_mut(st.active_slot);
+                        slot.enabled = key != "none";
+                        slot.device = key;
+                        save_profile(&st.paths, &next).map(|_| st.ctrl_profile = next)
+                    };
+                    if let Err(err) = saved {
+                        w.set_dropdown_title(format!("保存失败：{err}").into());
+                        return;
+                    }
+                }
                 ActiveDropdown::Adapter => {
                     if index < st.adapters.len() {
                         st.adapter_idx = index;
@@ -2028,8 +2157,11 @@ fn main() -> Result<()> {
             if let Some(ref rx) = audio_rx_mute {
                 rx.set_muted(muted);
             }
-            let _ = ControlClient::new(sock_path.clone())
-                .send(&ControlRequest::SetAudioMuted { muted });
+            let owner = st_ref.lock().unwrap().active_child.as_ref().map(Child::id);
+            if let Some(pid) = owner {
+                let _ = ControlClient::new(sock_path.clone())
+                    .send_for(&ControlRequest::SetAudioMuted { muted }, Some(pid));
+            }
             let mut st = st_ref.lock().unwrap();
             st.cfg.audio.enabled = !muted;
             let _ = st.cfg.save(&st.paths);
@@ -2038,9 +2170,16 @@ fn main() -> Result<()> {
 
     {
         let weak = win.as_weak();
+        let sock = ipc_socket_path.clone();
+        let st_ref = app_state.clone();
         win.on_toggle_fps_overlay(move || {
             if let Some(w) = weak.upgrade() {
-                w.set_fps_overlay(!w.get_fps_overlay());
+                let enabled = !w.get_fps_overlay();
+                w.set_fps_overlay(enabled);
+                let owner = st_ref.lock().unwrap().active_child.as_ref().map(Child::id);
+                if let Some(pid) = owner {
+                    let _ = ControlClient::new(sock.clone()).send_for(&ControlRequest::SetFpsOverlay { enabled }, Some(pid));
+                }
             }
         });
     }
@@ -2256,7 +2395,10 @@ fn main() -> Result<()> {
                             (0, 2) => w.invoke_toggle_ethernet_guard(),
                             (0, 4) => w.invoke_install_wifi_helper(),
                             (1, 0) => w.invoke_open_slot_model_dropdown(),
+                            (1, 1) => w.invoke_open_device_picker(false),
+                            (4, 4) => w.invoke_open_device_picker(true),
                             (1, 2) => w.invoke_toggle_nintendo_abxy(),
+                            (1, 3) => w.invoke_open_mapper(),
                             (1, 4) => w.invoke_open_slot_color_dropdown(),
                             (1, 5) => w.invoke_open_deadzone_dropdown(),
                             (2, 0) => w.invoke_open_name_modal(),
@@ -2397,6 +2539,10 @@ fn main() -> Result<()> {
         let weak = weak_pad.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_map_open() && !w.get_show_dropdown_modal() {
+                w.invoke_map_command(format!("{ev:?}").into());
+                return;
+            }
             // While streaming fullscreen with Quick Menu CLOSED, only respond to QuickMenuChord
             // so gameplay buttons forwarded to Switch 2 never interfere with the GUI!
             if w.get_page() == 5 && !w.get_show_stream_qam() {

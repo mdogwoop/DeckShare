@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
+    os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     process::Command,
@@ -52,6 +53,7 @@ pub struct PlayerSummary {
 #[serde(default)]
 pub struct SessionState {
     pub active: bool,
+    pub owner_pid: u32,
     pub phase: SessionPhase,
     pub game_title: Option<String>,
     pub host_name: Option<String>,
@@ -78,6 +80,7 @@ impl Default for SessionState {
         let decky = detect_decky_environment();
         Self {
             active: false,
+            owner_pid: 0,
             phase: SessionPhase::Idle,
             game_title: None,
             host_name: None,
@@ -118,7 +121,10 @@ pub fn detect_decky_environment() -> DeckyEnvironment {
 pub fn detect_decky_in_home(home: &Path) -> DeckyEnvironment {
     let plugins_dir = home.join("homebrew").join("plugins");
     let decky_installed = plugins_dir.is_dir();
-    let plugin_installed = plugins_dir.join(DECKY_PLUGIN_DIR_NAME).join("plugin.json").is_file();
+    let plugin_installed = plugins_dir
+        .join(DECKY_PLUGIN_DIR_NAME)
+        .join("plugin.json")
+        .is_file();
     DeckyEnvironment {
         decky_installed,
         plugin_installed,
@@ -171,6 +177,8 @@ pub enum ControlAction {
 
 /// Thread-safe shared state + background Unix domain socket listener.
 pub struct ControlServer {
+    _lock: fs::File,
+    identity: (u64, u64),
     socket_path: PathBuf,
     state: Arc<Mutex<SessionState>>,
     stop: Arc<AtomicBool>,
@@ -185,9 +193,28 @@ impl ControlServer {
         if let Some(parent) = socket_path.parent() {
             ensure_private_dir(parent)?;
         }
-        if socket_path.exists() {
-            // Only remove stale socket files.
-            let _ = fs::remove_file(&socket_path);
+        // Keep the lock file in place across sessions to avoid racing another bind.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(socket_path.with_extension("lock"))?;
+        lock.try_lock()
+            .context("another DeckShare session owns the control socket")?;
+        if let Ok(meta) = fs::symlink_metadata(&socket_path) {
+            if !meta.file_type().is_socket() {
+                bail!("refusing to replace a non-socket control path");
+            }
+            match UnixStream::connect(&socket_path) {
+                Ok(_) => bail!("control socket is already active"),
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    fs::remove_file(&socket_path)?
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
 
         let listener = UnixListener::bind(&socket_path).with_context(|| {
@@ -201,6 +228,7 @@ impl ControlServer {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&socket_path, fs::Permissions::from_mode(0o600));
         }
+        let meta = fs::symlink_metadata(&socket_path)?;
         listener.set_nonblocking(true)?;
 
         let state = Arc::new(Mutex::new(initial_state));
@@ -235,6 +263,8 @@ impl ControlServer {
 
         Ok((
             Self {
+                _lock: lock,
+                identity: (meta.dev(), meta.ino()),
                 socket_path,
                 state,
                 stop,
@@ -259,10 +289,7 @@ impl ControlServer {
     }
 
     pub fn snapshot(&self) -> SessionState {
-        self.state
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.state.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 
@@ -272,7 +299,29 @@ impl Drop for ControlServer {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
         }
-        let _ = fs::remove_file(&self.socket_path);
+        if let Ok(meta) = fs::symlink_metadata(&self.socket_path)
+            && (meta.dev(), meta.ino()) == self.identity
+        {
+            let _ = fs::remove_file(&self.socket_path);
+        }
+    }
+}
+
+fn enqueue(
+    state: &Mutex<SessionState>,
+    tx: &mpsc::Sender<ControlAction>,
+    action: ControlAction,
+    update: impl FnOnce(&mut SessionState),
+) -> ControlResponse {
+    let mut snapshot = state.lock().unwrap();
+    if tx.send(action).is_err() {
+        return ControlResponse::Error {
+            message: "session controller unavailable".into(),
+        };
+    }
+    update(&mut snapshot);
+    ControlResponse::Ok {
+        state: snapshot.clone(),
     }
 }
 
@@ -298,7 +347,13 @@ fn handle_client(
         return Ok(());
     }
 
-    let req: ControlRequest = match serde_json::from_str(line.trim()) {
+    #[derive(Deserialize)]
+    struct RequestEnvelope {
+        expected_pid: Option<u32>,
+        #[serde(flatten)]
+        request: ControlRequest,
+    }
+    let envelope: RequestEnvelope = match serde_json::from_str(line.trim()) {
         Ok(r) => r,
         Err(err) => {
             let resp = ControlResponse::Error {
@@ -309,7 +364,16 @@ fn handle_client(
         }
     };
 
-    let resp = match req {
+    if let Some(pid) = envelope.expected_pid
+        && state.lock().unwrap().owner_pid != pid
+    {
+        let err = ControlResponse::Error {
+            message: "session owner changed".into(),
+        };
+        writeln!(writer, "{}", serde_json::to_string(&err)?)?;
+        return Ok(());
+    }
+    let resp = match envelope.request {
         ControlRequest::Ping => ControlResponse::Pong {
             version: IPC_PROTOCOL_VERSION.to_owned(),
         },
@@ -318,22 +382,14 @@ fn handle_client(
             ControlResponse::Ok { state: snap }
         }
         ControlRequest::SetAudioMuted { muted } => {
-            let snap = {
-                let mut g = state.lock().unwrap();
+            enqueue(state, tx, ControlAction::SetAudioMuted(muted), |g| {
                 g.audio_muted = muted;
-                g.clone()
-            };
-            let _ = tx.send(ControlAction::SetAudioMuted(muted));
-            ControlResponse::Ok { state: snap }
+            })
         }
         ControlRequest::SetFpsOverlay { enabled } => {
-            let snap = {
-                let mut g = state.lock().unwrap();
+            enqueue(state, tx, ControlAction::SetFpsOverlay(enabled), |g| {
                 g.fps_overlay = enabled;
-                g.clone()
-            };
-            let _ = tx.send(ControlAction::SetFpsOverlay(enabled));
-            ControlResponse::Ok { state: snap }
+            })
         }
         ControlRequest::SetControllerModel { slot, model } => {
             if !matches!(
@@ -344,25 +400,25 @@ fn handle_client(
                     message: format!("unsupported controller model: {model}"),
                 }
             } else {
-                let snap = {
-                    let mut g = state.lock().unwrap();
-                    if slot.eq_ignore_ascii_case("p1") {
-                        g.p1_model = model.clone();
-                    }
-                    g.clone()
-                };
-                let _ = tx.send(ControlAction::SetControllerModel { slot, model });
-                ControlResponse::Ok { state: snap }
+                enqueue(
+                    state,
+                    tx,
+                    ControlAction::SetControllerModel {
+                        slot: slot.clone(),
+                        model: model.clone(),
+                    },
+                    |g| {
+                        if slot.eq_ignore_ascii_case("p1") {
+                            g.p1_model = model.clone();
+                        }
+                    },
+                )
             }
         }
         ControlRequest::SetNintendoAbxy { enabled } => {
-            let snap = {
-                let mut g = state.lock().unwrap();
+            enqueue(state, tx, ControlAction::SetNintendoAbxy(enabled), |g| {
                 g.nintendo_abxy = enabled;
-                g.clone()
-            };
-            let _ = tx.send(ControlAction::SetNintendoAbxy(enabled));
-            ControlResponse::Ok { state: snap }
+            })
         }
         ControlRequest::SwitchControllerProfile { name } => {
             if name.is_empty() || name.len() > 48 {
@@ -370,34 +426,25 @@ fn handle_client(
                     message: "invalid controller profile name".to_owned(),
                 }
             } else {
-                let snap = {
-                    let mut g = state.lock().unwrap();
-                    g.controller_profile = name.clone();
-                    g.clone()
-                };
-                let _ = tx.send(ControlAction::SwitchControllerProfile(name));
-                ControlResponse::Ok { state: snap }
+                enqueue(
+                    state,
+                    tx,
+                    ControlAction::SwitchControllerProfile(name.clone()),
+                    |g| {
+                        g.controller_profile = name.clone();
+                    },
+                )
             }
         }
         ControlRequest::SetQuickMenuOpen { open } => {
-            let snap = {
-                let mut g = state.lock().unwrap();
+            enqueue(state, tx, ControlAction::SetQuickMenuOpen(open), |g| {
                 g.quick_menu_open = open;
-                g.clone()
-            };
-            let _ = tx.send(ControlAction::SetQuickMenuOpen(open));
-            ControlResponse::Ok { state: snap }
+            })
         }
-        ControlRequest::Disconnect => {
-            let snap = {
-                let mut g = state.lock().unwrap();
-                g.phase = SessionPhase::Disconnecting;
-                g.quick_menu_open = false;
-                g.clone()
-            };
-            let _ = tx.send(ControlAction::Disconnect);
-            ControlResponse::Ok { state: snap }
-        }
+        ControlRequest::Disconnect => enqueue(state, tx, ControlAction::Disconnect, |g| {
+            g.phase = SessionPhase::Disconnecting;
+            g.quick_menu_open = false;
+        }),
     };
 
     writeln!(writer, "{}", serde_json::to_string(&resp)?)?;
@@ -416,6 +463,14 @@ impl ControlClient {
     }
 
     pub fn send(&self, req: &ControlRequest) -> Result<ControlResponse> {
+        self.send_for(req, None)
+    }
+
+    pub fn send_for(
+        &self,
+        req: &ControlRequest,
+        expected_pid: Option<u32>,
+    ) -> Result<ControlResponse> {
         let mut stream = UnixStream::connect(&self.socket_path).with_context(|| {
             format!(
                 "no active DeckShare session listening at {}",
@@ -424,7 +479,10 @@ impl ControlClient {
         })?;
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-        let payload = serde_json::to_string(req)?;
+        let mut payload = serde_json::to_value(req)?;
+        if let Some(pid) = expected_pid {
+            payload["expected_pid"] = pid.into();
+        }
         writeln!(stream, "{payload}")?;
         stream.flush()?;
 
@@ -443,10 +501,7 @@ impl ControlClient {
 /// Best-effort PipeWire/PulseAudio mute for a specific child PID (e.g. `ffplay`).
 /// Fails silently if `pactl` is unavailable or no matching sink-input exists yet.
 pub fn set_pid_audio_muted(pid: u32, muted: bool) -> bool {
-    let Ok(output) = Command::new("pactl")
-        .args(["list", "sink-inputs"])
-        .output()
-    else {
+    let Ok(output) = Command::new("pactl").args(["list", "sink-inputs"]).output() else {
         return false;
     };
     if !output.status.success() {
@@ -490,8 +545,43 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir()
-            .join(format!("deckshare-ipc-test-{name}-{}-{stamp}", std::process::id()))
+            .join(format!(
+                "deckshare-ipc-test-{name}-{}-{stamp}",
+                std::process::id()
+            ))
             .join("control.sock")
+    }
+
+    #[test]
+    fn single_owner_and_closed_receiver() {
+        let sock = temp_sock("owner");
+        let bind = || ControlServer::bind(sock.clone(), SessionState::default());
+        let (first, rx) = bind().unwrap();
+        assert!(bind().is_err());
+        let client = ControlClient::new(sock.clone());
+        assert!(matches!(
+            client.send(&ControlRequest::Ping),
+            Ok(ControlResponse::Pong { .. })
+        ));
+        assert!(matches!(
+            client.send_for(&ControlRequest::Disconnect, Some(123)),
+            Ok(ControlResponse::Error { .. })
+        ));
+        assert!(rx.try_recv().is_err());
+        drop(rx);
+        assert!(matches!(
+            client.send(&ControlRequest::SetAudioMuted { muted: true }),
+            Ok(ControlResponse::Error { .. })
+        ));
+        assert!(!first.snapshot().audio_muted);
+        fs::remove_file(&sock).unwrap();
+        let replacement = UnixListener::bind(&sock).unwrap();
+        drop(first);
+        assert!(sock.exists());
+        drop(replacement);
+        drop(bind().unwrap());
+        assert!(!sock.exists());
+        fs::remove_dir_all(sock.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -520,7 +610,10 @@ mod tests {
             ControlResponse::Ok { state } => assert!(state.audio_muted),
             other => panic!("unexpected response: {other:?}"),
         }
-        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), ControlAction::SetAudioMuted(true));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ControlAction::SetAudioMuted(true)
+        );
 
         let resp = client
             .send(&ControlRequest::SetControllerModel {
@@ -553,7 +646,10 @@ mod tests {
             ControlResponse::Ok { state } => assert_eq!(state.phase, SessionPhase::Disconnecting),
             other => panic!("unexpected response: {other:?}"),
         }
-        assert_eq!(rx.recv_timeout(Duration::from_secs(1)).unwrap(), ControlAction::Disconnect);
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            ControlAction::Disconnect
+        );
 
         drop(server);
         assert!(!sock.exists());
@@ -568,7 +664,10 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let home = std::env::temp_dir().join(format!("deckshare-decky-test-{}-{stamp}", std::process::id()));
+        let home = std::env::temp_dir().join(format!(
+            "deckshare-decky-test-{}-{stamp}",
+            std::process::id()
+        ));
         assert_eq!(
             detect_decky_in_home(&home),
             DeckyEnvironment {
@@ -576,7 +675,10 @@ mod tests {
                 plugin_installed: false,
             }
         );
-        let pdir = home.join("homebrew").join("plugins").join(DECKY_PLUGIN_DIR_NAME);
+        let pdir = home
+            .join("homebrew")
+            .join("plugins")
+            .join(DECKY_PLUGIN_DIR_NAME);
         fs::create_dir_all(&pdir).unwrap();
         assert_eq!(
             detect_decky_in_home(&home),

@@ -43,7 +43,8 @@ def log(level: str, target: str, msg: str, **fields) -> None:
 
 
 def run_cmd(*args: str, timeout: int = 6) -> str:
-    return subprocess.check_output(list(args), text=True, timeout=timeout).strip()
+    env = {**os.environ, "LC_ALL": "C"} if args[0] == "nmcli" else None
+    return subprocess.check_output(list(args), text=True, timeout=timeout, env=env).strip()
 
 
 def add_vendor_paths() -> None:
@@ -131,27 +132,23 @@ def check_radio_preconditions(dev: str, allow_no_ethernet: bool) -> str | None:
     Returns the active NetworkManager connection UUID to temporarily disconnect
     and restore on exit when `allow_no_ethernet` is explicitly enabled.
     """
-    if not allow_no_ethernet:
-        try:
-            all_devs = run_cmd("nmcli", "-t", "-f", "TYPE,STATE", "device")
-            if "ethernet:connected" not in all_devs:
-                raise RuntimeError(
-                    "Active wired Ethernet is required for safety; pass --allow-no-ethernet to override"
-                )
-        except FileNotFoundError:
-            pass
-
     try:
-        state = run_cmd("nmcli", "-g", "GENERAL.STATE", "device", "show", dev)
-    except Exception:
-        state = ""
-    if state and not state.startswith(("30 ", "20 ", "10 ")):
         if not allow_no_ethernet:
-            raise RuntimeError(
-                f"Wireless interface `{dev}` must be disconnected first (nmcli state: {state})"
-            )
-        return active_nm_connection_uuid(dev) or "__device_only__"
-    return None
+            devices = run_cmd("nmcli", "-t", "-f", "TYPE,STATE", "device")
+            if "ethernet:connected" not in devices.splitlines():
+                raise RuntimeError("Active wired Ethernet is required for safety; pass --allow-no-ethernet to override")
+        state = run_cmd("nmcli", "-g", "GENERAL.STATE", "device", "show", dev)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Cannot verify NetworkManager state for {dev}: {exc}") from exc
+    code = state.split(maxsplit=1)[:1]
+    if code and code[0] in {"10", "20", "30"}:
+        return None
+    if not allow_no_ethernet or not code or code[0] != "100":
+        raise RuntimeError(f"Wireless interface {dev} must be disconnected first (nmcli state: {state!r})")
+    uuid = active_nm_connection_uuid(dev)
+    if not uuid:
+        raise RuntimeError(f"Cannot identify the active connection to restore on {dev}")
+    return uuid
 
 
 @contextlib.contextmanager
@@ -160,37 +157,37 @@ def radio_guard(phy: str, temp_names: tuple[str, ...], dev: str, allow_no_ethern
     for name in temp_names:
         if (SYS_NET / name).exists():
             raise RuntimeError(f"Temporary interface `{name}` already exists")
-    if saved_nm_uuid is not None:
-        log("INFO", "deckshare::wifi::ldn", "Temporarily disconnecting Wi-Fi for GameShare", interface=dev)
-        _safe_run("nmcli", "device", "disconnect", dev)
-        time.sleep(0.35)
     was_up = bool(int((SYS_NET / dev / "flags").read_text(), 16) & 1)
-    try:
+    failures = []
+
+    def restore(*args):
+        try:
+            run_cmd(*args, timeout=30 if args[0] == "nmcli" else 6)
+        except (OSError, subprocess.SubprocessError) as exc:
+            failures.append(f"{args[0]}: {exc}")
+            log("ERROR", "deckshare::wifi::ldn", "Radio cleanup failed", interface=dev, error=str(exc))
+
+    with contextlib.ExitStack() as stack:
+        if saved_nm_uuid is not None:
+            stack.callback(restore, "nmcli", "connection", "up", "uuid", saved_nm_uuid, "ifname", dev)
+        if was_up or saved_nm_uuid is not None:
+            stack.callback(restore, "ip", "link", "set", dev, "up")
+        if saved_nm_uuid is not None:
+            log("INFO", "deckshare::wifi::ldn", "Temporarily disconnecting Wi-Fi for GameShare", interface=dev)
+            run_cmd("nmcli", "device", "disconnect", dev)
+            time.sleep(0.35)
         if was_up:
             run_cmd("ip", "link", "set", dev, "down")
-        yield
-    finally:
-        with contextlib.ExitStack() as stack:
-            if saved_nm_uuid is not None:
-                def _restore_wifi(uuid=saved_nm_uuid):
-                    time.sleep(0.3)
-                    if uuid != "__device_only__":
-                        _safe_run("nmcli", "connection", "up", "uuid", uuid, "ifname", dev)
-                    else:
-                        _safe_run("nmcli", "device", "connect", dev)
-                stack.callback(_restore_wifi)
-            if was_up or saved_nm_uuid is not None:
-                stack.callback(lambda: _safe_run("ip", "link", "set", dev, "up"))
+        try:
+            yield
+        finally:
             for name in temp_names:
                 p = SYS_NET / name / "phy80211"
                 if p.exists() and p.resolve().name == phy:
-                    stack.callback(lambda n=name: _safe_run("iw", "dev", n, "del"))
-        log("INFO", "deckshare::wifi::ldn", "Temporary radio interfaces cleaned up", interface=dev)
-
-
-def _safe_run(*args: str) -> None:
-    with contextlib.suppress(Exception):
-        subprocess.run(list(args), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
+                    stack.callback(restore, "iw", "dev", name, "del")
+    if failures:
+        raise RuntimeError(f"Radio cleanup incomplete for {dev}: " + "; ".join(failures))
+    log("INFO", "deckshare::wifi::ldn", "Temporary radio interfaces cleaned up", interface=dev)
 
 
 def available_ldn_channels(ldn, phy: str) -> list[int]:
