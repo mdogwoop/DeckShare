@@ -28,6 +28,7 @@ pub const STREAM_FRAME_BYTES: usize = (STREAM_WIDTH as usize) * (STREAM_HEIGHT a
 pub struct EmbeddedVideoReceiver {
     socket_path: PathBuf,
     stop: Arc<AtomicBool>,
+    hw_decode_enabled: Arc<AtomicBool>,
     latest_frame: Arc<Mutex<Option<Vec<u8>>>>,
     fps_x10: Arc<AtomicU32>,
     handle: Option<JoinHandle<()>>,
@@ -36,6 +37,7 @@ pub struct EmbeddedVideoReceiver {
 impl EmbeddedVideoReceiver {
     pub fn start(
         socket_path: PathBuf,
+        hw_decode: bool,
         on_frame: impl Fn() + Send + Sync + 'static,
         on_ended: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self> {
@@ -60,10 +62,12 @@ impl EmbeddedVideoReceiver {
         listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
+        let hw_decode_enabled = Arc::new(AtomicBool::new(hw_decode));
         let latest_frame: Arc<Mutex<Option<Vec<u8>>>> = Arc::new(Mutex::new(None));
         let fps_x10 = Arc::new(AtomicU32::new(0));
 
         let stop_bg = stop.clone();
+        let hw_bg = hw_decode_enabled.clone();
         let frame_bg = latest_frame.clone();
         let fps_bg = fps_x10.clone();
         let on_frame_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(on_frame);
@@ -78,6 +82,7 @@ impl EmbeddedVideoReceiver {
                             decode_stream_session(
                                 stream,
                                 &stop_bg,
+                                hw_bg.load(Ordering::Relaxed),
                                 &frame_bg,
                                 &fps_bg,
                                 &on_frame_arc,
@@ -101,10 +106,16 @@ impl EmbeddedVideoReceiver {
         Ok(Self {
             socket_path,
             stop,
+            hw_decode_enabled,
             latest_frame,
             fps_x10,
             handle: Some(handle),
         })
+    }
+
+    #[allow(dead_code)]
+    pub fn set_hw_decode(&self, enabled: bool) {
+        self.hw_decode_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn take_latest_frame(&self) -> Option<Vec<u8>> {
@@ -138,25 +149,81 @@ fn open_decoder_stderr() -> Stdio {
     Stdio::null()
 }
 
-fn decode_stream_session(
-    mut stream: UnixStream,
-    stop: &Arc<AtomicBool>,
-    latest_frame: &Arc<Mutex<Option<Vec<u8>>>>,
-    fps_x10: &Arc<AtomicU32>,
-    on_frame: &Arc<dyn Fn() + Send + Sync>,
-) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+fn find_vaapi_render_node() -> Option<PathBuf> {
+    let mut nodes: Vec<PathBuf> = fs::read_dir("/dev/dri")
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("renderD"))
+        })
+        .collect();
+    nodes.sort();
+    nodes.into_iter().next()
+}
 
-    let vf = format!(
+fn spawn_ffmpeg_decoder(use_vaapi: bool) -> Option<std::process::Child> {
+    let scale_pad = format!(
         "scale={STREAM_WIDTH}:{STREAM_HEIGHT}:force_original_aspect_ratio=decrease,\
          pad={STREAM_WIDTH}:{STREAM_HEIGHT}:(ow-iw)/2:(oh-ih)/2:black"
     );
     // Note: Do NOT pass `-fflags nobuffer` or `-analyzeduration 0` to `ffmpeg` with raw
     // `-f h264 -i pipe:0` + `-vf`: FFmpeg drops all frames if stream probing fails.
-    // `-flags low_delay -threads 1 -probesize 262144 -analyzeduration 200000 -framerate 60
+    // `-flags low_delay -probesize 262144 -analyzeduration 200000 -framerate 60
     //  -fps_mode passthrough` outputs 100% of frames with ~195ms initial lock.
-    let Ok(mut child) = Command::new("ffmpeg")
+    if use_vaapi
+        && let Some(render_node) = find_vaapi_render_node()
+    {
+        let vf = format!("hwdownload,format=nv12,{scale_pad}");
+        let res = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "warning",
+                "-hwaccel",
+                "vaapi",
+                "-hwaccel_device",
+            ])
+            .arg(&render_node)
+            .args([
+                "-hwaccel_output_format",
+                "vaapi",
+                "-flags",
+                "low_delay",
+                "-probesize",
+                "262144",
+                "-analyzeduration",
+                "200000",
+                "-framerate",
+                "60",
+                "-f",
+                "h264",
+                "-i",
+                "pipe:0",
+                "-fps_mode",
+                "passthrough",
+                "-vf",
+                &vf,
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(open_decoder_stderr())
+            .spawn();
+        if let Ok(child) = res {
+            tracing::info!(device = %render_node.display(), "started VA-API hardware H.264 decoder");
+            return Some(child);
+        }
+        tracing::warn!("VA-API decoder failed to start; falling back to software H.264 decode");
+    }
+
+    Command::new("ffmpeg")
         .args([
             "-nostdin",
             "-loglevel",
@@ -178,7 +245,7 @@ fn decode_stream_session(
             "-fps_mode",
             "passthrough",
             "-vf",
-            &vf,
+            &scale_pad,
             "-f",
             "rawvideo",
             "-pix_fmt",
@@ -189,7 +256,21 @@ fn decode_stream_session(
         .stdout(Stdio::piped())
         .stderr(open_decoder_stderr())
         .spawn()
-    else {
+        .ok()
+}
+
+fn decode_stream_session(
+    mut stream: UnixStream,
+    stop: &Arc<AtomicBool>,
+    use_vaapi: bool,
+    latest_frame: &Arc<Mutex<Option<Vec<u8>>>>,
+    fps_x10: &Arc<AtomicU32>,
+    on_frame: &Arc<dyn Fn() + Send + Sync>,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+
+    let Some(mut child) = spawn_ffmpeg_decoder(use_vaapi) else {
         return;
     };
 
@@ -301,6 +382,7 @@ mod tests {
         let count_cb = decoded_count.clone();
         let rx = EmbeddedVideoReceiver::start(
             sock_path.clone(),
+            true,
             move || {
                 count_cb.fetch_add(1, Ordering::Relaxed);
             },

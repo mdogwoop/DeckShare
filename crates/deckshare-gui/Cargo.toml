@@ -22,7 +22,7 @@ deckshare-ipc = { path = "../deckshare-ipc" }
 deckshare-wifi = { path = "../deckshare-wifi" }
 image.workspace = true
 libc.workspace = true
-slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software"] }
+slint = { version = "1.9", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-femtovg", "renderer-software"] }
 tracing.workspace = true
 
 [build-dependencies]

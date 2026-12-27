@@ -200,6 +200,7 @@ pub struct VideoConfig {
     pub width: u32,
     pub height: u32,
     pub receive_kbps: u32,
+    pub hw_decode: bool,
 }
 
 impl Default for VideoConfig {
@@ -208,6 +209,7 @@ impl Default for VideoConfig {
             width: 960,
             height: 540,
             receive_kbps: 1400,
+            hw_decode: true,
         }
     }
 }

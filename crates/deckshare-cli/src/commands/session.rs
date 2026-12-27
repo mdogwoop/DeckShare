@@ -107,6 +107,9 @@ pub struct PlayArgs {
     /// Stream raw Annex B H.264 video to a local Unix socket (used by embedded GUI player)
     #[arg(long, hide = true)]
     pub video_socket: Option<PathBuf>,
+    /// Stream length-prefixed raw Opus audio packets to a local Unix socket (used by embedded GUI player)
+    #[arg(long, hide = true)]
+    pub audio_socket: Option<PathBuf>,
     /// Optional local helper binary path for development testing
     #[arg(long, hide = true)]
     pub dev_helper: Option<PathBuf>,
@@ -477,6 +480,7 @@ pub fn run_play(paths: &AppPaths, args: &PlayArgs) -> Result<()> {
                     mute,
                     args.headless,
                     args.video_socket.as_deref(),
+                    args.audio_socket.as_deref(),
                     virtual_style,
                     controller_colors,
                     ctrl_profile.clone(),
@@ -526,6 +530,7 @@ fn run_live_player(
     mute: bool,
     headless: bool,
     video_socket: Option<&Path>,
+    audio_socket: Option<&Path>,
     virtual_style: deckshare_core::feedback::VirtualStyle,
     controller_colors: [u32; 4],
     mut ctrl_profile: deckshare_input::model::ControllerProfile,
@@ -553,7 +558,33 @@ fn run_live_player(
     let audio_muted = Arc::new(AtomicBool::new(mute));
     let audio_pid = Arc::new(AtomicU32::new(0));
     let (audio_tx, audio_rx) = mpsc::sync_channel::<MediaUnit>(24);
-    let audio_worker = {
+    let audio_worker = if let Some(sock_path) = audio_socket {
+        let mut stream = UnixStream::connect(sock_path).with_context(|| {
+            format!(
+                "failed to connect embedded GUI audio socket at {}",
+                sock_path.display()
+            )
+        })?;
+        Some(thread::spawn(move || -> Result<()> {
+            for packet in audio_rx {
+                let bytes = packet.payload;
+                if !(9..=1283).contains(&bytes.len()) {
+                    continue;
+                }
+                let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+                if declared != bytes.len() - 8 {
+                    continue;
+                }
+                let opus = &bytes[8..];
+                let len_le = (opus.len() as u16).to_le_bytes();
+                if let Err(err) = stream.write_all(&len_le).and_then(|_| stream.write_all(opus)) {
+                    tracing::warn!(error = %err, "embedded audio socket closed");
+                    break;
+                }
+            }
+            Ok(())
+        }))
+    } else {
         let muted_bg = audio_muted.clone();
         let pid_bg = audio_pid.clone();
         Some(thread::spawn(move || {

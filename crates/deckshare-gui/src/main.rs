@@ -1,4 +1,5 @@
 //! DeckShare Steam Deck Gamescope / Big Picture GUI entry point (Slint).
+mod audio_stream;
 mod avatar;
 mod env_detect;
 mod gamepad;
@@ -44,6 +45,7 @@ use slint::{
     Color, ComponentHandle, Image, Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
     SharedString, VecModel,
 };
+use audio_stream::EmbeddedAudioReceiver;
 use video_stream::{EmbeddedVideoReceiver, STREAM_HEIGHT, STREAM_WIDTH};
 use slint::platform::{
     Platform, WindowAdapter,
@@ -810,21 +812,36 @@ fn main() -> Result<()> {
     win.set_battery_text(SharedString::from(bat_txt));
 
     // Start local Unix socket IPC server so Decky QAM can inspect/control GUI state too.
-    let (ipc_socket_path, video_socket_path) = {
+    let (ipc_socket_path, video_socket_path, audio_socket_path, initial_audio_muted) = {
         let st = app_state.lock().unwrap();
         let ctl = default_socket_path(&st.paths);
         let vid = ctl
             .parent()
             .map(|p| p.join("video.sock"))
             .unwrap_or_else(|| st.paths.cache_dir.join("video.sock"));
-        (ctl, vid)
+        let aud = ctl
+            .parent()
+            .map(|p| p.join("audio.sock"))
+            .unwrap_or_else(|| st.paths.cache_dir.join("audio.sock"));
+        (ctl, vid, aud, !st.cfg.audio.enabled)
     };
     let ipc_bundle = ControlServer::bind(ipc_socket_path.clone(), SessionState::default()).ok();
+
+    // Start embedded low-latency Opus + PulseAudio/PipeWire receiver when system libraries exist.
+    let audio_rx = match EmbeddedAudioReceiver::start(audio_socket_path.clone(), initial_audio_muted)
+    {
+        Ok(rx) => Some(Arc::new(rx)),
+        Err(err) => {
+            tracing::warn!(error = %err, "embedded low-latency audio unavailable; falling back to ffplay");
+            None
+        }
+    };
 
     // Start embedded FFmpeg H.264 -> RGB24 video receiver so live stream renders inside THIS window!
     let frame_pending = Arc::new(AtomicBool::new(false));
     let video_rx_holder: Arc<Mutex<Option<Arc<EmbeddedVideoReceiver>>>> =
         Arc::new(Mutex::new(None));
+    let initial_hw_decode = app_state.lock().unwrap().cfg.video.hw_decode;
     let video_rx = {
         let weak_f = win.as_weak();
         let pending_f = frame_pending.clone();
@@ -832,6 +849,7 @@ fn main() -> Result<()> {
         let weak_e = win.as_weak();
         EmbeddedVideoReceiver::start(
             video_socket_path.clone(),
+            initial_hw_decode,
             move || {
                 if pending_f.swap(true, Ordering::AcqRel) {
                     return;
@@ -1133,6 +1151,7 @@ fn main() -> Result<()> {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
         let vid_sock = video_socket_path.clone();
+        let aud_sock = audio_rx.as_ref().map(|rx| rx.socket_path().clone());
         win.on_start_receive(move || {
             let Some(w) = weak.upgrade() else { return };
             let mut st = st_ref.lock().unwrap();
@@ -1163,6 +1182,9 @@ fn main() -> Result<()> {
                 .arg(&vid_sock)
                 .stdout(stdout_cfg)
                 .stderr(stderr_cfg);
+            if let Some(ref sock) = aud_sock {
+                cmd.arg("--audio-socket").arg(sock);
+            }
             if allow_no_eth {
                 cmd.arg("--allow-no-ethernet");
             }
@@ -1998,10 +2020,14 @@ fn main() -> Result<()> {
         let st_ref = app_state.clone();
         let weak = win.as_weak();
         let sock_path = ipc_socket_path.clone();
+        let audio_rx_mute = audio_rx.clone();
         win.on_toggle_audio_mute(move || {
             let Some(w) = weak.upgrade() else { return };
             let muted = !w.get_audio_muted();
             w.set_audio_muted(muted);
+            if let Some(ref rx) = audio_rx_mute {
+                rx.set_muted(muted);
+            }
             let _ = ControlClient::new(sock_path.clone())
                 .send(&ControlRequest::SetAudioMuted { muted });
             let mut st = st_ref.lock().unwrap();
