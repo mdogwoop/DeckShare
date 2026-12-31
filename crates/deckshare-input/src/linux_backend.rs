@@ -250,7 +250,7 @@ enum OpenDevice {
 
 #[path = "haptics.rs"]
 mod haptics;
-pub use haptics::{test_rumble,selected_evdev};
+pub use haptics::{probe_slot_hardware, selected_evdev, test_rumble};
 
 struct ActiveSlot {
     extra: haptics::Extras,

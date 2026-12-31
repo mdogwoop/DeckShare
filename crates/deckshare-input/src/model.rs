@@ -556,8 +556,8 @@ pub struct MotionSlotConfig {
 impl Default for MotionSlotConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
-            source: MotionSource::Off,
+            enabled: true,
+            source: MotionSource::ControllerImu,
             sensitivity: 8000.0,
             invert_yaw: false,
             invert_pitch: false,
@@ -575,7 +575,7 @@ pub struct RumbleSlotConfig {
 impl Default for RumbleSlotConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             strength: 0.75,
         }
     }

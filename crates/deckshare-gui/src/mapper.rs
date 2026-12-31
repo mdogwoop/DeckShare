@@ -174,6 +174,7 @@ struct Editor {
     advanced: bool,
     last: Option<(u64, [i32; 4])>,
     last_motion: Option<(bool, i32, i32)>,
+    hold_b_since: Option<Instant>,
     connected: bool,
 }
 fn preview(profile: &ControllerProfile, id: SlotId) -> Runtime {
@@ -213,18 +214,22 @@ impl Editor {
         let status = if !self.cfg().enabled {
             "槽位未启用"
         } else if self.history.is_empty() {
-            "选择目标键，按 A 录入"
+            "点击键位录入 · 手柄实时测试"
         } else {
             "有未应用的修改"
         };
+        w.set_map_can_undo(!self.history.is_empty());
         w.set_map_title(format!("{}   /   {}     ·     {}", self.id, device, status).into());
         w.set_map_info(
-            "蓝框为当前选择，绿色为实际输出。按菜单键应用，下次串流生效。View + 菜单键打开体感与预设。".into(),
+            "直接按手柄键或推摇杆即可实时预览测试；点击屏幕上的键位可录入新映射。".into(),
         );
     }
     fn stop(&mut self, w: &DeckShareWindow) {
         self.pending = None;
         self.kb = Default::default();
+        self.hold_b_since = None;
+        w.set_map_hold_b_progress(0.0);
+        w.set_map_index(-1);
         self.quiet = Instant::now() + Duration::from_millis(270);
         dialog(w, 0, "", &[]);
     }
@@ -304,6 +309,11 @@ impl Editor {
             self.stop(w);
             return;
         }
+        if cmd == "ClearCurrent" {
+            self.stop_keep_index(w);
+            self.assign(w, Some(Source::Off), &[], false);
+            return;
+        }
         if mode == 1 {
             return;
         }
@@ -350,33 +360,48 @@ impl Editor {
                     w.set_map_info("请先连接并选择 evdev 手柄，或在体感与预设中选择键鼠。".into());
                     return;
                 }
+                if w.get_map_index() < 0 {
+                    w.set_map_index(0);
+                }
                 self.started = Instant::now();
                 self.armed = false;
-                dialog(w, 1, "请松开按键…", &["取消"]);
+                self.hold_b_since = None;
+                w.set_map_hold_b_progress(0.0);
+                dialog(w, 1, "请松开按键…", &["清空此键", "取消"]);
             }
-            "X" => self.assign(w, Some(Source::Off), &[], false),
-            "Y" => self.assign(w, None, &[], false),
+            "X" => {
+                if w.get_map_index() < 0 {
+                    w.set_map_index(0);
+                }
+                self.assign(w, Some(Source::Off), &[], false);
+            }
             "L1" => {
                 if let Some(c) = self.history.pop() {
                     *self.profile.slot_mut(self.id) = c;
                     self.changed(w);
                 }
             }
-            "R1" => {
-                self.started = Instant::now();
-                dialog(
-                    w,
-                    4,
-                    "本地测试   ·   菜单键或 Esc 结束，30 秒后自动退出",
-                    &["结束测试"],
-                );
+            "ResetAll" => {
+                self.history.push(self.cfg().clone());
+                let kb = self.keyboard();
+                let s = self.profile.slot_mut(self.id);
+                if kb {
+                    s.key_directions.clear();
+                    s.keyboard_overrides.clear();
+                } else {
+                    s.pad_bindings.clear();
+                    s.button_overrides.clear();
+                }
+                self.changed(w);
             }
             "Menu" => {
                 let mut st = state.lock().unwrap();
                 let mut next = st.ctrl_profile.clone();
-                let current_model = next.slot(self.id).virtual_model;
+                let cur_slot = next.slot(self.id).clone();
                 *next.slot_mut(self.id) = self.cfg().clone();
-                next.slot_mut(self.id).virtual_model = current_model;
+                next.slot_mut(self.id).virtual_model = cur_slot.virtual_model;
+                next.slot_mut(self.id).motion = cur_slot.motion;
+                next.slot_mut(self.id).rumble = cur_slot.rumble;
                 if let Err(err) = save_profile(&st.paths, &next) {
                     w.set_map_info(format!("保存失败 {err}").into());
                     return;
@@ -396,23 +421,25 @@ impl Editor {
             _ => {}
         }
     }
-    fn tick(&mut self, w: &DeckShareWindow) {
+    fn tick(&mut self, w: &DeckShareWindow, state: &Arc<Mutex<AppState>>) {
         if self.keyboard() {
             self.rt
                 .desktop_event(&self.kb.packet(&self.profile.slots[&self.id]));
         }
+        let mut live_buttons = 0u64;
         if let Some((_, c)) = self
             .rt
             .poll_all()
             .into_iter()
             .find(|(id, _)| *id == self.id)
         {
+            live_buttons = c.buttons;
             let next = (c.buttons, c.axes);
             if self.last != Some(next) {
                 lights(w, c.buttons, c.axes);
                 self.last = Some(next);
             }
-            let motion_key = if self.cfg().motion.enabled {
+            let motion_key = if w.get_map_motion_enabled() {
                 c.motion.map(|m| {
                     (
                         true,
@@ -427,8 +454,8 @@ impl Editor {
             if self.last_motion != Some(motion_key) {
                 w.set_map_motion_available(motion_key.0);
                 if motion_key.0 {
-                    let pitch = motion_key.1 as f32 / 100.0;
-                    let yaw = motion_key.2 as f32 / 100.0;
+                    let pitch = (motion_key.1 as f32 / 100.0) * std::f32::consts::TAU;
+                    let yaw = (motion_key.2 as f32 / 100.0) * std::f32::consts::TAU;
                     w.set_map_cube_path(project_gyro_cube_svg(pitch, yaw, 0.0, 14.0).into());
                 } else {
                     w.set_map_cube_path(SharedString::default());
@@ -443,6 +470,33 @@ impl Editor {
             }
             self.refresh(w);
         }
+        let held = pressed.unwrap_or_default();
+
+        // Hold B for 800ms to safely exit the mapping screen without conflicting with short-press B testing.
+        if w.get_map_mode() == 0 && !w.get_show_dropdown_modal() && !self.keyboard() {
+            let holding_b = held.len() == 1
+                && (matches!(held[0], Source::Button { code } if code == BTN_EAST)
+                    || (live_buttons & (1 << 1)) != 0);
+            if holding_b {
+                let since = *self.hold_b_since.get_or_insert_with(Instant::now);
+                let ms = since.elapsed().as_millis() as f32;
+                let progress = (ms / 800.0).clamp(0.0, 1.0);
+                w.set_map_hold_b_progress(progress);
+                if progress >= 1.0 {
+                    self.hold_b_since = None;
+                    w.set_map_hold_b_progress(0.0);
+                    self.command(w, "Back", state);
+                    return;
+                }
+            } else if self.hold_b_since.is_some() {
+                self.hold_b_since = None;
+                w.set_map_hold_b_progress(0.0);
+            }
+        } else if self.hold_b_since.is_some() {
+            self.hold_b_since = None;
+            w.set_map_hold_b_progress(0.0);
+        }
+
         let t = self.started.elapsed().as_millis();
         if w.get_map_mode() == 4 && t >= 30000 {
             self.stop(w);
@@ -454,12 +508,16 @@ impl Editor {
             self.stop(w);
             return;
         }
-        let held = pressed.unwrap_or_default();
         if t >= 180 && held.is_empty() {
             self.armed = true;
         }
         if self.armed {
-            let target = NAMES[w.get_map_index() as usize];
+            let idx = w.get_map_index();
+            if idx < 0 || (idx as usize) >= NAMES.len() {
+                self.stop(w);
+                return;
+            }
+            let target = NAMES[idx as usize];
             let kind = if self.keyboard() {
                 "按键盘键或鼠标键"
             } else {
@@ -472,6 +530,14 @@ impl Editor {
                 self.captured(w, held[0].clone());
             }
         }
+    }
+    fn stop_keep_index(&mut self, w: &DeckShareWindow) {
+        self.pending = None;
+        self.kb = Default::default();
+        self.hold_b_since = None;
+        w.set_map_hold_b_progress(0.0);
+        self.quiet = Instant::now() + Duration::from_millis(270);
+        dialog(w, 0, "", &[]);
     }
 }
 
@@ -502,26 +568,30 @@ pub fn install(win: &DeckShareWindow, state: Arc<Mutex<AppState>>) -> slint::Tim
             advanced: false,
             last: None,
             last_motion: None,
+            hold_b_since: None,
             connected: false,
         };
         w.set_map_motion_available(false);
         w.set_map_cube_path(SharedString::default());
-        w.set_map_index(0);
+        w.set_map_hold_b_progress(0.0);
+        w.set_map_can_undo(false);
+        w.set_map_index(-1);
         dialog(&w, 0, "", &[]);
         e.refresh(&w);
-        e.tick(&w);
+        e.tick(&w, &app);
         *slot.borrow_mut() = Some(e);
         w.set_map_open(true);
     });
     let weak = win.as_weak();
     let slot = editor.clone();
+    let cmd_state = state.clone();
     win.on_map_command(move |cmd| {
         let Some(w) = weak.upgrade() else { return };
         let Ok(mut s) = slot.try_borrow_mut() else {
             return;
         };
         if let Some(e) = s.as_mut() {
-            e.command(&w, cmd.as_str(), &state);
+            e.command(&w, cmd.as_str(), &cmd_state);
         }
         if !w.get_map_open() {
             *s = None;
@@ -563,7 +633,15 @@ pub fn install(win: &DeckShareWindow, state: Arc<Mutex<AppState>>) -> slint::Tim
     win.on_map_pick(move |n| {
         let Some(w) = weak.upgrade() else { return };
         match w.get_map_mode() {
-            1 | 4 => {
+            1 => {
+                if n == 0 {
+                    w.invoke_map_command("ClearCurrent".into());
+                } else {
+                    w.invoke_map_command("Escape".into());
+                }
+                return;
+            }
+            4 => {
                 w.invoke_map_command("Escape".into());
                 return;
             }
@@ -574,6 +652,7 @@ pub fn install(win: &DeckShareWindow, state: Arc<Mutex<AppState>>) -> slint::Tim
     });
     let weak = win.as_weak();
     let timer = slint::Timer::default();
+    let tick_state = state.clone();
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(20),
@@ -582,7 +661,7 @@ pub fn install(win: &DeckShareWindow, state: Arc<Mutex<AppState>>) -> slint::Tim
                 && w.get_map_open()
                 && let Some(e) = editor.borrow_mut().as_mut()
             {
-                e.tick(&w);
+                e.tick(&w, &tick_state);
             }
         },
     );

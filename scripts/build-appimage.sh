@@ -133,6 +133,10 @@ if [[ "${1:-}" == "--cli" ]]; then
   shift
   exec "$HERE/usr/bin/deckshare" "$@"
 fi
+if [[ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" || "${SteamGamepadUI:-}" == "1" || "${STEAM_GAMEPADUI:-}" == "1" ]]; then
+  export WINIT_X11_SCALE_FACTOR="${WINIT_X11_SCALE_FACTOR:-1}"
+  export SLINT_SCALE_FACTOR="${SLINT_SCALE_FACTOR:-1}"
+fi
 exec "$HERE/usr/bin/deckshare-gui" "$@"
 EOF
 chmod 0755 "$APPDIR/AppRun"

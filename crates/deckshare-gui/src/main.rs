@@ -6,6 +6,7 @@ mod gamepad;
 mod keys_ui;
 mod input_settings;
 mod mapper;
+mod touch_fix;
 mod video_stream;
 
 use anyhow::Result;
@@ -142,7 +143,6 @@ enum ActiveDropdown {
     Deadzone,
     Decoder,
     InputDevice,
-    InputEditor,
 }
 
 const COLOR_PRESETS: [(&str, &str, Color, Color); 5] = [
@@ -804,11 +804,18 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
 
     // Capture redesigned Eden-style Controller Mapping screens (all controller shapes + 3D gyro cube + switcher menu)
     win.set_slot_model_label(SharedString::from("Pro 控制器"));
-    win.set_map_title(SharedString::from("P1 / Steam Deck · 选择目标键，按 A 录入"));
-    win.set_map_info(SharedString::from("修改后按菜单键应用，下次串流生效。"));
-    win.set_map_index(0);
+    win.set_map_title(SharedString::from("P1 / Steam Deck · 点击键位录入 · 手柄实时测试"));
+    win.set_map_info(SharedString::from("直接按手柄键或推摇杆即可实时预览测试；点击屏幕上的键位可录入新映射。"));
+    win.set_map_index(-1);
     win.set_map_mode(0);
     win.set_map_motion_available(true);
+    win.set_map_hw_gyro(true);
+    win.set_map_hw_rumble(true);
+    win.set_map_motion_enabled(true);
+    win.set_map_motion_source(1);
+    win.set_map_motion_sens(1);
+    win.set_map_rumble_enabled(true);
+    win.set_map_rumble_level(2);
     win.set_map_cube_path(SharedString::from(mapper::project_gyro_cube_svg(0.45, -0.55, 0.2, 13.5)));
     let demo_vals: Vec<SharedString> = [
         "按键 1", "按键 0", "按键 3", "按键 2", "按键 7", "按键 8", "按键 9", "按键 10", "轴 4", "轴 5",
@@ -859,6 +866,14 @@ fn dump_headless_screenshots(out_dir: &Path) -> Result<()> {
     win.set_show_dropdown_modal(true);
     capture("23_mapper_model_menu.png")?;
     win.set_show_dropdown_modal(false);
+
+    win.set_show_motion_modal(true);
+    capture("24_motion_settings_modal.png")?;
+    win.set_show_motion_modal(false);
+
+    win.set_show_rumble_modal(true);
+    capture("25_rumble_settings_modal.png")?;
+    win.set_show_rumble_modal(false);
     win.set_map_open(false);
 
     println!("rendered Slint screenshots to {}", out_dir.display());
@@ -883,7 +898,25 @@ fn main() -> Result<()> {
     });
 
     let app_state = Arc::new(Mutex::new(AppState::load()?));
+    // Under SteamOS Gamescope XWayland, winit computes a ~2.17x DPI scale factor from the 7"
+    // Steam Deck panel, creating a 2773x1733 physical window that Gamescope downscales visually
+    // while clamping X11 pointer/touch coordinates to [0..1279, 0..799]. Pin 1:1 scaling before
+    // winit initializes so coordinates and rendering match the 1280x800 logical layout exactly.
+    if app_state.lock().unwrap().runtime.is_gamescope {
+        if std::env::var_os("WINIT_X11_SCALE_FACTOR").is_none() {
+            // SAFETY: called at startup on the main thread before any worker threads are spawned.
+            unsafe { std::env::set_var("WINIT_X11_SCALE_FACTOR", "1"); }
+        }
+        if std::env::var_os("SLINT_SCALE_FACTOR").is_none() {
+            // SAFETY: called at startup on the main thread before any worker threads are spawned.
+            unsafe { std::env::set_var("SLINT_SCALE_FACTOR", "1"); }
+        }
+    }
     let win = DeckShareWindow::new()?;
+    {
+        let st = app_state.lock().unwrap();
+        touch_fix::install(&win, st.runtime.is_gamescope, &st.paths.cache_dir);
+    }
 
     {
         let mut st = app_state.lock().unwrap();
@@ -1572,10 +1605,6 @@ fn main() -> Result<()> {
             let mut st = st_ref.lock().unwrap();
             let index = idx.max(0) as usize;
             match st.active_dropdown {
-                ActiveDropdown::InputEditor => {
-                    input_settings::select(&w, &mut st, index);
-                    return;
-                }
                 ActiveDropdown::Decoder | ActiveDropdown::InputDevice => {
                     let Some(key) = st.device_choices.get(index).cloned() else { return };
                     let saved = if st.active_dropdown == ActiveDropdown::Decoder {
@@ -2527,10 +2556,32 @@ fn main() -> Result<()> {
         });
     }
     {
-        win.on_l1_action(move || {});
+        let weak = win.as_weak();
+        win.on_l1_action(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_page() == 4
+                && w.get_settings_tab() == 1
+                && !w.get_show_dropdown_modal()
+                && !w.get_map_open()
+            {
+                let prev = (w.get_active_slot_idx() + 8) % 9;
+                w.invoke_select_slot(prev);
+            }
+        });
     }
     {
-        win.on_r1_action(move || {});
+        let weak = win.as_weak();
+        win.on_r1_action(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_page() == 4
+                && w.get_settings_tab() == 1
+                && !w.get_show_dropdown_modal()
+                && !w.get_map_open()
+            {
+                let next = (w.get_active_slot_idx() + 1) % 9;
+                w.invoke_select_slot(next);
+            }
+        });
     }
 
     // Spawn Linux joydev gamepad navigator thread
@@ -2539,8 +2590,10 @@ fn main() -> Result<()> {
         let weak = weak_pad.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
+            // While the controller mapping screen is open (without a dropdown on top),
+            // never route gamepad inputs as UI navigation so sticks & buttons act purely as
+            // live test preview + capture input (+ Hold-B exit handled inside mapper.rs).
             if w.get_map_open() && !w.get_show_dropdown_modal() {
-                w.invoke_map_command(format!("{ev:?}").into());
                 return;
             }
             // While streaming fullscreen with Quick Menu CLOSED, only respond to QuickMenuChord

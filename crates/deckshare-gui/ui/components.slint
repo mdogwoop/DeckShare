@@ -640,3 +640,56 @@ export component MapBindTile inherits Rectangle {
     }
 }
 
+/// Eden-style compact checkbox toggle with Gamescope-reliable tap handling.
+export component EdenCheckToggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked: false;
+    in property <bool> hw-detected: true;
+    callback toggled();
+
+    height: 34px;
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.bg-control : Theme.bg-card;
+    border-width: 1px;
+    border-color: checked ? Theme.accent-blue : Theme.border-subtle;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 8px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 3px;
+                background: checked ? Theme.accent-blue : Theme.bg-panel;
+                border-width: 1.5px;
+                border-color: checked ? Theme.accent-blue : Theme.border-subtle;
+                if checked: Text {
+                    text: "✓";
+                    color: #ffffff;
+                    font-size: 12px;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Text {
+            text: label;
+            font-size: 13px;
+            font-weight: 600;
+            color: hw-detected ? Theme.text-primary : Theme.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.toggled(); }
+    }
+}
+
